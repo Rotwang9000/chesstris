@@ -22,6 +22,7 @@ const Sessions = require('./Sessions');
 const { getLatestPlayerActionAt } = require('../utils/cooldowns');
 const { findHomeZonePosition } = require('../game/GameUtilities');
 const pieces = require('../game/pieces');
+const captureShield = require('./captureShield');
 
 /** One day without a placement or chess move → stow. */
 const DORMANT_IDLE_MS = 24 * 60 * 60 * 1000;
@@ -220,9 +221,23 @@ function createDormantKingdomService({ gameManager, broadcaster, persistence, in
 	}
 
 	/**
+	 * Bring a stowed player back, relocated or fresh. Either way the
+	 * kingdom appears at a spot the server picked, among strangers, with
+	 * its ruler only just back: it gets a new kingdom's shelter
+	 * (world/captureShield.js), as join_game gives a first entry.
+	 *
 	 * @param {'relocate'|'fresh'} mode
 	 */
 	function restorePlayer(playerId, mode, playerName) {
+		const result = restoreKingdom(playerId, mode, playerName);
+		if (result && result.success) {
+			const until = captureShield.shelter(World.getWorld(), playerId, captureShield.SHIELD.NEW_KINGDOM_MS);
+			result.shelteredMs = until ? Math.max(0, until - Date.now()) : 0;
+		}
+		return result;
+	}
+
+	function restoreKingdom(playerId, mode, playerName) {
 		const world = World.getWorld();
 		const player = world?.players?.[playerId];
 		if (!player?.stowedKingdom) {

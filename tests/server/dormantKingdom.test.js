@@ -128,4 +128,42 @@ describe('dormantKingdom', () => {
 		expect(World.getWorld().homeZones.idle1).toBeUndefined();
 		Sessions.isOnline.mockRestore();
 	});
+
+	test('a restored kingdom (relocated or fresh) gets a new kingdom\'s shelter', () => {
+		const World = require('../../server/world/World');
+		const captureShield = require('../../server/world/captureShield');
+		const stowedKingdom = () => ({
+			homeZone: { x: 0, z: 0, width: 8, height: 2, orientation: 0 },
+			cells: { '1,0': [{ type: 'tetromino', player: 'back', pieceType: 'I' }] },
+			chessPieces: [{ id: 'kb', type: 'KING', player: 'back', position: { x: 1, z: 0 } }],
+		});
+		const setup = () => {
+			World.resetWorld();
+			const world = World.getWorld();
+			world.players.back = { id: 'back', name: 'Back', stowedKingdom: stowedKingdom() };
+			return world;
+		};
+		const registerPlayer = jest.fn(() => ({ success: true, homeZone: { x: 60, z: 60 } }));
+		const svc = createDormantKingdomService({
+			gameManager: { registerPlayer, boardManager: { recalculateBoardBoundaries: () => {} } },
+			broadcaster: { broadcastGameUpdate: () => {} },
+			persistence: { markDirty: () => {} },
+			integrityService: { runIslandIntegrityPass: () => ({ changed: false }) },
+		});
+
+		for (const mode of ['relocate', 'fresh']) {
+			const world = setup();
+			const before = Date.now();
+			const result = svc.restorePlayer('back', mode, 'Back');
+			expect(result.success).toBe(true);
+			expect(world.players.back.shelteredUntil).toBeGreaterThanOrEqual(before + captureShield.SHIELD.NEW_KINGDOM_MS);
+			expect(result.shelteredMs).toBeGreaterThan(captureShield.SHIELD.NEW_KINGDOM_MS - 5000);
+		}
+		expect(registerPlayer).toHaveBeenCalledTimes(1);
+
+		// A failed restore shelters nothing.
+		const world = setup();
+		expect(svc.restorePlayer('back', 'sideways', 'Back').success).toBe(false);
+		expect(world.players.back.shelteredUntil).toBeUndefined();
+	});
 });

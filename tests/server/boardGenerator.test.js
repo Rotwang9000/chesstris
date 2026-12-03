@@ -132,3 +132,99 @@ describe('calculateHomePosition', () => {
 		expect(Math.hypot(pos.x, pos.z)).toBeLessThanOrEqual(80);
 	});
 });
+
+describe('new kingdoms keep clear of raids under way', () => {
+	const { RAIDER_CLEARANCE, activeRaidThreats, raiderDistance } = BoardGenerator;
+	const { makeShipItem } = require('../../server/battle/shipRules');
+	const { findHomeZonePosition } = require('../../server/game/GameUtilities');
+
+	function world({ raiders = [], passengers = [] } = {}) {
+		const state = {
+			homeZones: { p0: makeZone(0, 8, 0), bot: makeZone(60, 8, 0) },
+			players: { p0: { id: 'p0' }, bot: { id: 'bot', isComputer: true } },
+			board: { cells: {} },
+			chessPieces: [],
+		};
+		raiders.forEach(([x, z, more = {}], i) => {
+			state.chessPieces.push({
+				id: `r${i}`, type: 'KNIGHT', player: 'bot', position: { x, z },
+				raid: { startedAt: 0, deadline: Date.now() + 60_000, captures: 0 }, ...more,
+			});
+		});
+		passengers.forEach(([x, z, type = 'KNIGHT'], i) => {
+			state.board.cells[`${x},${z}`] = [makeShipItem({ shipId: `s${i}`, player: 'bot', battleId: null, homeSeatId: 'bot', readyAt: 0 })];
+			state.chessPieces.push({ id: `s${i}p`, type, player: 'bot', position: { x, z } });
+		});
+		return state;
+	}
+
+	const nearestZoneDistance = (state, pos) => {
+		const c = zoneCentre(makeZone(pos.x, pos.z, pos.orientation));
+		return Math.min(...Object.values(state.homeZones).map(zone => {
+			const zc = zoneCentre(zone);
+			return Math.hypot(zc.x - c.x, zc.z - c.z);
+		}));
+	};
+
+	test('the clearance is past the 2026-11-26 raider (~30 squares) and a knight\'s walk in the 90 s shelter', () => {
+		expect(RAIDER_CLEARANCE).toBeGreaterThanOrEqual(36);
+		expect(RAIDER_CLEARANCE).toBeLessThanOrEqual(48);
+	});
+
+	test('threats: pieces on a live raid and passengers aboard world ships, nothing else', () => {
+		const state = world({
+			raiders: [[10, 10], [11, 11, { raid: { deadline: Date.now() - 1 } }]],
+			passengers: [[20, 20]],
+		});
+		state.chessPieces.push({ id: 'home', type: 'ROOK', player: 'bot', position: { x: 30, z: 30 } });
+		// A raider of a fallen kingdom no longer counts.
+		state.players.gone = { id: 'gone', eliminated: true };
+		state.chessPieces.push({ id: 'g', type: 'KNIGHT', player: 'gone', position: { x: 40, z: 40 }, raid: { deadline: Date.now() + 1000 } });
+		expect(activeRaidThreats(state)).toEqual([{ x: 10, z: 10 }, { x: 20, z: 20 }]);
+	});
+
+	test('distance is measured from the home rectangle, vertical zones included', () => {
+		expect(raiderDistance([{ x: 3, z: 1 }], 0, 0, 0, HZ_W, HZ_H)).toBe(0);
+		expect(raiderDistance([{ x: 20, z: 0 }], 0, 0, 0, HZ_W, HZ_H)).toBe(13);
+		// Vertical: 2 wide, 8 deep.
+		expect(raiderDistance([{ x: 5, z: 7 }], 0, 0, 1, HZ_W, HZ_H)).toBe(4);
+		expect(raiderDistance([], 0, 0, 0, HZ_W, HZ_H)).toBe(Infinity);
+	});
+
+	test('a new kingdom is placed at least RAIDER_CLEARANCE from a raider, still near the others', () => {
+		for (let i = 0; i < 40; i++) {
+			// A knight raiding just north of p0, a laden ship east of it.
+			const state = world({ raiders: [[4, 40]], passengers: [[30, 9]] });
+			const pos = BoardGenerator.calculateHomePosition(2, state, HZ_W, HZ_H);
+			expect(raiderDistance(activeRaidThreats(state), pos.x, pos.z, pos.orientation, HZ_W, HZ_H))
+				.toBeGreaterThanOrEqual(RAIDER_CLEARANCE);
+			expect(nearestZoneDistance(state, pos)).toBeLessThanOrEqual(60);
+		}
+	});
+
+	test('raids everywhere: still placed near the cluster, as far from them as it could find', () => {
+		const raiders = [];
+		for (let x = -120; x <= 180; x += 24) {
+			for (let z = -120; z <= 140; z += 24) raiders.push([x, z]);
+		}
+		for (let i = 0; i < 10; i++) {
+			const state = world({ raiders });
+			const pos = BoardGenerator.calculateHomePosition(2, state, HZ_W, HZ_H);
+			expect([0, 1, 2, 3]).toContain(pos.orientation);
+			expect(nearestZoneDistance(state, pos)).toBeLessThanOrEqual(60);
+			// Not on top of a raider when there was room to keep away.
+			expect(raiderDistance(activeRaidThreats(state), pos.x, pos.z, pos.orientation, HZ_W, HZ_H))
+				.toBeGreaterThanOrEqual(5);
+		}
+	});
+
+	test('findHomeZonePosition (how joiners are placed) keeps the clearance too', () => {
+		for (let i = 0; i < 20; i++) {
+			const state = world({ passengers: [[4, -30]], raiders: [[4, 45]] });
+			const zone = findHomeZonePosition(state);
+			expect(raiderDistance(activeRaidThreats(state), zone.x, zone.z, zone.orientation, HZ_W, HZ_H))
+				.toBeGreaterThanOrEqual(RAIDER_CLEARANCE);
+			expect(nearestZoneDistance(state, zone)).toBeLessThanOrEqual(60);
+		}
+	});
+});
