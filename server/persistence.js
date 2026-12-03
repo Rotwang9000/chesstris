@@ -171,6 +171,11 @@ function buildSnapshot() {
 			joinedAt: p.joinedAt || null,
 			lastDisconnectAt: p.lastDisconnectAt || null,
 			eliminatedAt: p.eliminatedAt || null,
+			// A fair chance to answer (world/captureShield.js): a restart
+			// in the middle of a newcomer's shelter or a victim's right of
+			// reply must not lift it.
+			shelteredUntil: Number(p.shelteredUntil) || 0,
+			answerDue: p.answerDue && typeof p.answerDue === 'object' ? { ...p.answerDue } : {},
 			// The pause allowance survives; an active pause does not (its
 			// auto-resume timer doesn't survive a restart either).
 			pauseState: p.pauseState && typeof p.pauseState === 'object'
