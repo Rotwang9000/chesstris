@@ -35,7 +35,7 @@ function clean(value, max) {
 		// https://host/path?query#hash  ->  /path (a :line:col after it is kept)
 		.replace(/\b(?:https?|wss?|blob):\/\/[^\s/)'"]*(\/[^\s?#)'"]*)?(?:\?[^\s#)'":]*)?(?:#[^\s)'":]*)?/gi,
 			(_m, p) => p || '/')
-		.replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, ' ');
+		.replace(/[^\n\t\x20-\x7e\u00a0-\uffff]/g, ' ');  // (control characters out; \n kept for stacks)
 	if (text.length > max) text = `${text.slice(0, max)}…`;
 	return text;
 }
