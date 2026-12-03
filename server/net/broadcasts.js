@@ -248,6 +248,9 @@ function createBroadcaster({ io, persistence }) {
 				) || null,
 				moveCount: Number(record?.moveCount) || 0,
 				online: Sessions.isOnline(id),
+				// Shared-world shelter (captureShield.js): the owner's
+				// countdown ends early when this turns false.
+				sheltered: Number(record?.shelteredUntil) > Date.now(),
 			};
 		});
 	}

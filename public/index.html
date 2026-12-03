@@ -1582,6 +1582,10 @@
 		#next-piece-hint[data-phase="out"] { color: var(--tx-ink-3); font-style: italic; }
 		#next-tetromino-display:has(#next-piece-hint[data-phase="out"]) #tetromino-controls-hint { display: none; }
 		#next-tetromino-display.is-compact #next-piece-hint { max-width: 118px; margin-top: 5px; font-size: 9.5px; }
+		/* Shelter countdown (shelterNotice.js): a new kingdom's safe time left. */
+		#shelter-countdown { margin: 6px auto 0; padding: 2px 7px; width: max-content; max-width: 150px; border-radius: 999px; text-align: center; font: 700 10.5px/1.4 var(--tx-font-ui); color: #bfe8ff; background: rgba(90, 170, 230, 0.18); box-shadow: inset 0 0 0 1px rgba(140, 200, 255, 0.35); font-variant-numeric: tabular-nums; }
+		#shelter-countdown[data-ending="1"] { color: #ffd27a; background: rgba(255, 190, 80, 0.16); box-shadow: inset 0 0 0 1px rgba(255, 200, 110, 0.4); }
+		#next-tetromino-display.is-compact #shelter-countdown { font-size: 9.5px; margin-top: 4px; }
 		#tetromino-controls-hint { margin-top: 8px; padding-top: 7px; border-top: 1px solid var(--tx-well-line); color: var(--tx-ink-2); font-size: 10.5px; line-height: 1.4; text-align: left; }
 		#tetromino-controls-hint .tx-hud-sub { margin-bottom: 5px; font: 700 9.5px/1 var(--tx-font-ui); letter-spacing: 0.16em; text-transform: uppercase; color: var(--tx-gold); }
 		#tetromino-controls-hint .tx-hud-key { display: flex; align-items: center; gap: 3px; margin-top: 3px; }
