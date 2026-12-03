@@ -160,6 +160,14 @@ function ensureStyle() {
 			#${BANNER_ID} .ca-subtitle { font-size: 12px; }
 			#${BANNER_ID} .ca-countdown { font-size: 30px; padding-left: 12px; }
 		}
+		/* Short screens (a phone on its side, a small window): one slim
+		   line, so it fits above the king the camera centres. */
+		@media (max-height: 640px) {
+			#${BANNER_ID} { grid-template-areas: "title count"; padding: 5px 12px 6px 10px; column-gap: 10px; }
+			#${BANNER_ID} .ca-title { font-size: 20px; }
+			#${BANNER_ID} .ca-subtitle { display: none; }
+			#${BANNER_ID} .ca-countdown { font-size: 24px; padding-left: 10px; }
+		}
 		/* (no fade: a page whose animations are held — a background tab
 		   coming back — would keep the banner invisible at its first frame) */
 		@keyframes check-alert-in {
@@ -208,7 +216,19 @@ function placeBanner() {
 		top = topHudBottom(r.width > 0 ? { left: r.left, right: r.right } : null);
 	} catch (_e) { top = 0; }
 	const vh = window.innerHeight || 800;
-	el.style.top = `${Math.round(Math.min(Math.max(top + 10, 12), vh * 0.4))}px`;
+	el.style.top = `${bannerTop(top, el.offsetHeight || 0, vh)}px`;
+}
+
+/**
+ * Where the defender's banner goes: under the top HUD, but never down
+ * over the middle of the screen, where the camera brings the king (and
+ * the attacker beside it): on a short screen it overlaps the HUD instead
+ * (seen 2026-12-03 at 760x520: it covered the very pieces to tap).
+ */
+export function bannerTop(hudBottom, height, vh) {
+	const under = Math.min(Math.max(hudBottom + 10, 12), vh * 0.4);
+	const clearOfKing = vh / 2 - 60 - height;
+	return Math.round(Math.max(8, Math.min(under, clearOfKing)));
 }
 
 function destroyBanner() {
