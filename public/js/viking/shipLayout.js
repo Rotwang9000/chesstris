@@ -42,11 +42,16 @@ export const PASSENGER_MODEL_Z = -1.75;
 /** Deck height above the waterline, in model units (longship.js DECK_Y). */
 export const DECK_MODEL_Y = 0.14;
 /**
- * A chess piece aboard is scaled down to a crewman's size on the after
- * deck: at full size it stood as tall as the gunwale and its base poked
- * out through the strakes.
+ * A chess piece aboard is scaled down to fit the after deck: at full
+ * size it stood as tall as the gunwale and its base poked out through
+ * the strakes. At 0.56 (until 2026-12) a rival's knight (0.78 × this)
+ * was a speck in the stern that players lost track of; at 0.72 its base
+ * still clears the strakes (a knight reaches ~0.31 from its centre at
+ * scale 1, so ~0.22 here; the deck is ~0.27 each side of the keel) and
+ * it reads at the play
+ * camera. Where the sail or hull hides it, shipRenderer draws its ghost.
  */
-export const PASSENGER_SCALE = 0.56;
+export const PASSENGER_SCALE = 0.72;
 /** Deck height above the waterline, in board units (stretch included). */
 export const DECK_HEIGHT = DECK_MODEL_Y * SHIP_SCALE * SHIP_STRETCH_Y;
 
@@ -632,7 +637,7 @@ export function shipStyleFor(gameState) {
  */
 export const SHIP_FIT = Object.freeze({
 	normal: Object.freeze({ deckY: DECK_MODEL_Y, passengerZ: PASSENGER_MODEL_Z, passengerScale: PASSENGER_SCALE }),
-	cute: Object.freeze({ deckY: 0.42, passengerZ: -1.55, passengerScale: 0.6 }),
+	cute: Object.freeze({ deckY: 0.42, passengerZ: -1.55, passengerScale: 0.7 }),
 	// (retro: the letter pieces are flat discs, unreadable any smaller)
 	retro: Object.freeze({ deckY: 0.6, passengerZ: -1.5, passengerScale: 0.78 }),
 });
