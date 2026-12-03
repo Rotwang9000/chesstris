@@ -122,13 +122,55 @@ function transplantStowed(world, playerId, stowed, newHome) {
 		.filter(p => p && p.position)
 		.map(p => `${p.position.x},${p.position.z}`));
 
+	// A piece that was aboard its own longship when the kingdom was
+	// stowed has no stowed ground under it (ships aren't stowed), so its
+	// shifted square never joins `ownedDest` and it used to be silently
+	// lost on relocate. Such passengers go ashore instead: onto the
+	// nearest free square of the kingdom's own relocated land, after
+	// everyone else has landed so they never take a piece's own square.
+	const stowedHasGround = (piece) => {
+		const pos = piece.position || { x: piece.x, z: piece.z };
+		const items = stowed.cells?.[`${pos.x},${pos.z}`];
+		return Array.isArray(items) && items.some(item => item && item.type !== 'chess');
+	};
+	const nearestFreeOwned = (x, z) => {
+		let best = null;
+		let bestDist = Infinity;
+		for (const key of ownedDest) {
+			if (occupied.has(key)) continue;
+			const [kx, kz] = key.split(',').map(Number);
+			const dist = Math.abs(kx - x) + Math.abs(kz - z);
+			// Ties broken by key so the landing square is deterministic.
+			if (dist < bestDist || (dist === bestDist && key < best.key)) {
+				best = { key, x: kx, z: kz };
+				bestDist = dist;
+			}
+		}
+		return best;
+	};
+
+	const stowedPieces = stowed.chessPieces || [];
+	const passengers = stowedPieces.filter(piece => !stowedHasGround(piece));
+	const landed = stowedPieces.filter(piece => stowedHasGround(piece));
+
 	let placedPieces = 0;
-	for (const piece of stowed.chessPieces || []) {
+	for (const piece of [...landed, ...passengers]) {
 		const pos = piece.position || { x: piece.x, z: piece.z };
 		if (!pos || !Number.isFinite(pos.x) || !Number.isFinite(pos.z)) continue;
-		const nx = pos.x + dx;
-		const nz = pos.z + dz;
-		const destKey = `${nx},${nz}`;
+		let nx = pos.x + dx;
+		let nz = pos.z + dz;
+		let destKey = `${nx},${nz}`;
+		if (passengers.includes(piece) && (!ownedDest.has(destKey) || occupied.has(destKey))) {
+			const ashore = nearestFreeOwned(nx, nz);
+			if (!ashore) {
+				console.log(`[Dormant] ${pid}'s ${piece.type} ${piece.id} was aboard ship when stowed and has no free square ashore — not placed.`);
+				continue;
+			}
+			console.log(`[Dormant] ${pid}'s ${piece.type} ${piece.id} was aboard ship when stowed — landed ashore at ${ashore.key}.`);
+			nx = ashore.x;
+			nz = ashore.z;
+			destKey = ashore.key;
+		}
 		// Only onto ground we just laid (never foreign terrain), and never
 		// onto another piece — this used to stack a piece on an enemy's.
 		if (!ownedDest.has(destKey) || occupied.has(destKey)) continue;
