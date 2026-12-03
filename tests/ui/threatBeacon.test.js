@@ -56,26 +56,53 @@ test('it goes when the mark runs out; a new capture renews it', () => {
 	expect(activeThreats(20000 + THREAT_MS + 1)).toEqual([]);
 });
 
+// The board as the server sent it: n1 stands at `at`; ships on two squares.
+function boardWith(at) {
+	return {
+		chessPieces: [{ id: 'n1', type: 'KNIGHT', position: { ...at } }],
+		board: { cells: {
+			'5,5': [{ type: 'ship', shipId: 'ship-1' }, { type: 'chess', pieceId: 'n1' }],
+			'9,9': [{ type: 'ship', shipId: 'ship-2' }],
+			'5,7': [{ type: 'home' }],
+		} },
+	};
+}
+
 test('when the piece that took yours steps back aboard, you are told once per boarding', () => {
 	const group = groupWith('n1');
 	const piece = group.children[0];
 	piece.userData.pieceType = 'KNIGHT';
 	const toast = jest.fn();
+	const gs = boardWith({ x: 5, z: 7 });
+	const step = (x, z, t) => { gs.chessPieces[0].position = { x, z }; updateThreatBeacons(group, t, { toast, gameState: gs }); };
 	markThreat('n1', 0);
-	updateThreatBeacons(group, 10, { toast });
+	step(5, 7, 10);
 	expect(toast).not.toHaveBeenCalled();
-	piece.userData.onShip = 'ship-1';
-	updateThreatBeacons(group, 20, { toast });
-	updateThreatBeacons(group, 30, { toast });
+	step(5, 5, 20);
+	step(5, 5, 30);
 	expect(toast).toHaveBeenCalledTimes(1);
 	expect(toast.mock.calls[0][0]).toMatch(/knight has stepped back aboard its longship/);
 	// ashore and back aboard the same ship: not told twice; a different ship: told
-	piece.userData.onShip = null;
-	updateThreatBeacons(group, 40, { toast });
-	piece.userData.onShip = 'ship-1';
-	updateThreatBeacons(group, 50, { toast });
+	step(5, 7, 40);
+	step(5, 5, 50);
 	expect(toast).toHaveBeenCalledTimes(1);
-	piece.userData.onShip = 'ship-2';
-	updateThreatBeacons(group, 60, { toast });
+	step(9, 9, 60);
 	expect(toast).toHaveBeenCalledTimes(2);
+});
+
+test('a raider that has just landed is not said to be aboard, whatever its mesh still says', () => {
+	// The renderer's onShip outlives a landing (live raid, 2026-12-03).
+	const group = groupWith('n1');
+	const piece = group.children[0];
+	piece.userData.pieceType = 'KNIGHT';
+	piece.userData.onShip = 'ship-1';
+	const toast = jest.fn();
+	const gs = boardWith({ x: 5, z: 7 });
+	markThreat('n1', 0);
+	updateThreatBeacons(group, 10, { toast, gameState: gs });
+	expect(toast).not.toHaveBeenCalled();
+	// ...and when it really goes back aboard that same ship, it is told.
+	gs.chessPieces[0].position = { x: 5, z: 5 };
+	updateThreatBeacons(group, 20, { toast, gameState: gs });
+	expect(toast).toHaveBeenCalledTimes(1);
 });
