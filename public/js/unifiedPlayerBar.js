@@ -693,6 +693,18 @@ function requestPauseStatus({ retryOnFail = true } = {}) {
 		});
 }
 
+const PAUSE_ERROR_TEXT = {
+	in_check: 'You are in check: answer it before pausing.',
+	pause_uses_exhausted: 'No pauses left this session.',
+	pause_budget_exhausted: 'You have used all your pause time.',
+};
+
+/** What to tell the player when a pause or resume is refused. */
+export function pauseErrorText(code) {
+	if (!code) return 'Pause request failed';
+	return PAUSE_ERROR_TEXT[code] || `Pause failed: ${code}`;
+}
+
 function wirePauseButton() {
 	const btn = document.getElementById('pause-player-btn');
 	if (!btn) return;
@@ -704,9 +716,7 @@ function wirePauseButton() {
 		sendPauseRequest(event)
 			.then((resp) => {
 				if (!resp || !resp.success) {
-					showToastMessage(resp && resp.error
-						? `Pause failed: ${resp.error}`
-						: 'Pause request failed');
+					showToastMessage(pauseErrorText(resp && resp.error));
 					requestPauseStatus();
 					return;
 				}

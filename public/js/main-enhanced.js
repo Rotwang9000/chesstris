@@ -4,6 +4,7 @@
  * This file initializes the enhanced game core with Russian theme.
  */
 
+import './clientErrorReport.js'; // first: listen for errors before anything else runs
 import { announceShelter } from './shelterNotice.js';
 import * as gameCore from './enhanced-gameCore.js';
 import * as debugUtils from './utils/debugUtils.js';

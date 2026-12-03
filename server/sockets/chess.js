@@ -275,7 +275,8 @@ function registerChessHandlers(socket, ctx) {
 						world, piece, toX: targetPosition.x, toZ: targetPosition.z,
 					});
 					if (!escape.ok) {
-						const msg = 'In check — your king is still threatened after that move. Try a different escape.';
+						const msg = escape.message
+							|| 'In check — your king is still threatened after that move. Try a different escape.';
 						socket.emit('chessFailed', { message: msg, reason: 'check_not_escaped' });
 						logRejection(activityLog, world, player, piece, targetPosition, 'check_not_escaped', msg);
 						if (callback) callback({ success: false, error: msg, reason: 'check_not_escaped' });
@@ -468,7 +469,12 @@ function registerChessHandlers(socket, ctx) {
 					// `validateEscape` passed above, so it happens now. Made
 					// into a check of its own, the piece stayed put and our
 					// check ran out (2026-12-03 review).
-					const escapingCheck = !!(checkService && checkForDefender(world, playerId));
+					// Only the CHECKING piece: any other king taken by a
+					// player in check is a check of its own as usual (an
+					// open check let one take a neighbour's realm outright).
+					const ownCheck = checkService ? checkForDefender(world, playerId) : null;
+					const escapingCheck = !!(ownCheck && target
+						&& String(target.id) === String(ownCheck.attackerPieceId));
 					if (target && String(target.type || '').toUpperCase() === 'KING'
 						&& checkService && !escapingCheck && checkForDefender(world, target.player)) {
 						if (callback) {

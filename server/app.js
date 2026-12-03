@@ -20,6 +20,7 @@ const { parseAllowedOrigins, isOriginAllowed } = require('./security/origins');
 const { isDevelopmentEnv } = require('./security/env');
 const metrics = require('./observability/metrics');
 const funnel = require('./observability/funnel');
+const { createClientErrorRouter } = require('./observability/clientErrors');
 const sentry = require('./observability/sentry');
 const { createIndexHtmlBundleSwap } = require('./bundling/indexHtmlBundleSwap');
 const { mountAgentDiscovery } = require('./discovery/agentGopher');
@@ -235,6 +236,8 @@ function createApp({ projectRoot = process.cwd() } = {}) {
 		next();
 	});
 
+	// Browser errors from players' pages, written to the log (PII-free).
+	app.use('/api', createClientErrorRouter());
 	app.use('/api', apiRoutes);
 	app.use('/api/advertisers', advertiserRoutes);
 	app.use('/api/wallet-auth', walletAuthRouter);

@@ -122,7 +122,7 @@ function _isValidViaDeck(ctx, game, piece, toX, toZ, { threatOnly = false } = {}
 	const to = { x: toX, z: toZ };
 	const target = pieceAt(toX, toZ);
 	if (target && String(target.player) === String(piece.player)) return false;
-	if (target && _isOwnerPaused(game, target.player)) return false;
+	if (target && !threatOnly && _isOwnerPaused(game, target.player)) return false;
 	if (target && !threatOnly && captureShield.shieldVeto(game, piece.player, target.player)) return false;
 	if (!shipRules.deckMove(env, piece, from, to, pieceAt)) return false;
 	if (shipRules.chessMoveVeto(env, piece, from, to, target || null)) return false;
@@ -423,7 +423,8 @@ function _isValidDirect(ctx, game, piece, toX, toZ, { threatOnly = false } = {})
 		const pieceAt = ctx.buildPieceLocator(game);
 		const targetChess = pieceAt(toX, toZ);
 		if (targetChess && String(targetChess.player) === String(pieceOwner)) return false;
-		if (targetChess && _isOwnerPaused(game, targetChess.player)) return false;
+		// (a pause shields a piece from capture, but doesn't lift a check)
+		if (targetChess && !threatOnly && _isOwnerPaused(game, targetChess.player)) return false;
 		if (targetChess && !threatOnly && captureShield.shieldVeto(game, piece.player, targetChess.player)) return false;
 
 		const deltaX = toX - fromX;
