@@ -105,16 +105,26 @@ function localPlayerIds(gameState) {
 	return [gameState?.localPlayerId, gameState?.myPlayerId].filter(Boolean).map(String);
 }
 
-function seatColour(gameState, item) {
+/** '#a1b2c3', 'a1b2c3' or a number, as a hex number; else null. */
+function colourHex(value) {
+	if (typeof value === 'number' && Number.isFinite(value)) return value;
+	if (typeof value !== 'string') return null;
+	const hex = parseInt(value.replace('#', ''), 16);
+	return Number.isFinite(hex) ? hex : null;
+}
+
+export function seatColour(gameState, item) {
 	let c = null;
 	// A battle seat's own army colour first, as its pieces wear it: the
 	// retro palette's colour for "anyone else" is orange, so every rival
 	// ship sailed orange whatever its team (Bot 3's blue army included).
+	// In the shared world too: pieces wear their ruler's own colour
+	// (updateChessPieces getChessPieceColor reads piece.color), so a sail
+	// in the hashed palette colour didn't match the army riding it (a
+	// pink knight on a green-sailed ship, seen 2026-12-03).
 	const rec = gameState?.players?.[item.player];
-	if (rec && rec.battleId && typeof rec.color === 'string') {
-		const hex = parseInt(rec.color.replace('#', ''), 16);
-		if (Number.isFinite(hex)) return hex;
-	}
+	const own = rec ? colourHex(rec.color) : null;
+	if (own !== null) return own;
 	try { c = getPlayerColor(item.player, gameState, 'chess'); } catch (_e) { c = null; }
 	if (!Number.isFinite(c) && typeof item.color === 'string') c = parseInt(item.color.replace('#', ''), 16);
 	return Number.isFinite(c) ? c : 0xb3261e;

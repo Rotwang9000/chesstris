@@ -198,3 +198,17 @@ describe('a rider reads aboard its longship', () => {
 		expect(found).toBe(false);
 	});
 });
+
+describe('a sail wears its ruler\'s army colour', () => {
+	test('in the shared world too, as the pieces aboard do', async () => {
+		jest.resetModules();
+		const R = await import('../../public/js/viking/shipRenderer.js');
+		// (2026-12-03: a pink knight rode a green-sailed ship: world sails
+		// took the hashed palette colour, pieces the ruler's own)
+		const gs = { localPlayerId: 'me', players: { w1: { color: '#d03cc8' }, w2: { color: 0x22aa44 } } };
+		expect(R.seatColour(gs, { player: 'w1' })).toBe(0xd03cc8);
+		expect(R.seatColour(gs, { player: 'w2' })).toBe(0x22aa44);
+		// no record colour: the palette as before
+		expect(Number.isFinite(R.seatColour(gs, { player: 'nobody' }))).toBe(true);
+	});
+});
