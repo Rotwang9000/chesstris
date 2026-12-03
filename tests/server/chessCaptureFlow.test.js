@@ -335,6 +335,76 @@ describe('server/sockets/chess — capture event flow', () => {
 		expect(startCheckCalls).toBe(1); // second attempt never reached startCheck
 	});
 
+	test('a young kingdom\'s king: a spent attacker still only checks it, and a lost check sends it home', () => {
+		jest.useFakeTimers();
+		try {
+			const { createCheckService } = require(path.join('..', '..', 'server', 'king', 'checkService'));
+			const captureShield = require(path.join('..', '..', 'server', 'world', 'captureShield'));
+			const world = World.getWorld();
+			captureShield.founded(world, 'p2');
+			world.homeZones = { p2: { x: 10, z: 0, width: 1, height: 1 } };
+			boardManager.setCell(world.board, 12, 0, [{ type: 'tetromino', player: 'p2' }]);
+			const rook = placeChessPiece(world, boardManager, 'p1-R', 'ROOK', 'p1', 10, 3);
+			rook.checkAttempts = { p2: 2 };                     // its usual warnings spent
+			boardManager.setCell(world.board, 10, 2, [{ type: 'tetromino', player: 'p1' }]);
+			boardManager.setCell(world.board, 10, 1, [{ type: 'tetromino', player: 'p1' }]);
+			jest.spyOn(chessManager, 'isValidChessMove').mockReturnValue(true);
+			const kingCaptureService = { executeKingCapture: jest.fn(), resolveKingCapture: jest.fn() };
+			const checkService = createCheckService({
+				io, gameManager: { chessManager }, broadcaster, kingCaptureService, activityLog,
+			});
+			const { socket } = buildCtx('p1', { checkService, kingCaptureService });
+			let ack = null;
+			socket.trigger('chess_move', { pieceId: 'p1-R', targetPosition: { x: 10, z: 0 } }, (r) => { ack = r; });
+			expect(ack).toMatchObject({ success: true, check: true });
+			expect(world.chessPieces.find(p => p.id === 'p2-K')).toBeDefined();
+			jest.advanceTimersByTime(checkService.CHECK_DEADLINE_MS + 10);
+			const king = world.chessPieces.find(p => p.id === 'p2-K');
+			expect(king).toBeDefined();
+			expect(king.player).toBe('p2');
+			expect(king.position).not.toEqual({ x: 10, z: 0 });
+			expect(kingCaptureService.executeKingCapture).not.toHaveBeenCalled();
+			expect(World.getPlayer('p2').eliminated).toBeFalsy();
+			expect(io._emitted.some(e => e.event === 'king_fled')).toBe(true);
+			checkService.reset();
+		} finally {
+			jest.useRealTimers();
+		}
+	});
+
+	test('a check answered by taking the checking king is a capture, and ends the check', () => {
+		jest.useFakeTimers();
+		try {
+			const { createCheckService } = require(path.join('..', '..', 'server', 'king', 'checkService'));
+			const world = World.getWorld();
+			const p1King = world.chessPieces.find(p => p.id === 'p1-K');
+			const p2King = world.chessPieces.find(p => p.id === 'p2-K');
+			// p1's king has walked up beside p2's king; p2's rook can take it
+			const rook = placeChessPiece(world, boardManager, 'p2-R', 'ROOK', 'p2', 0, 4);
+			jest.spyOn(chessManager, 'isValidChessMove').mockReturnValue(true);
+			const kingCaptureService = { executeKingCapture: jest.fn(), resolveKingCapture: jest.fn(() => ({ executed: true })) };
+			const checkService = createCheckService({
+				io, gameManager: { chessManager }, broadcaster, kingCaptureService, activityLog,
+			});
+			checkService.startCheck({
+				world, attackerPiece: p1King, kingPiece: p2King,
+				queuedMove: { captorId: 'p1', defeatedId: 'p2', toX: 10, toZ: 0, attackerPieceId: 'p1-K' },
+			});
+			const { socket } = buildCtx('p2', { checkService, kingCaptureService });
+			let ack = null;
+			socket.trigger('chess_move', { pieceId: 'p2-R', targetPosition: { x: 0, z: 0 } }, (r) => { ack = r; });
+			expect(ack).toMatchObject({ success: true });
+			expect(ack.check).toBeFalsy();
+			expect(rook.position).toEqual({ x: 0, z: 0 });
+			expect(checkService.isPlayerInCheck(world, 'p2')).toBe(false);
+			expect(checkService.isPlayerInCheck(world, 'p1')).toBe(false);
+			expect(kingCaptureService.resolveKingCapture).toHaveBeenCalledWith({ captorId: 'p2', defeatedId: 'p1' });
+			checkService.reset();
+		} finally {
+			jest.useRealTimers();
+		}
+	});
+
 	test('`chessFailed` preserves reason=piece_gone so the client can react', () => {
 		const world = World.getWorld();
 		placeChessPiece(world, boardManager, 'p1-R', 'ROOK', 'p1', 3, 5);

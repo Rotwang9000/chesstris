@@ -393,6 +393,21 @@ describe('a ship hemmed in by land', () => {
 		expect(personal.some(e => e.event === 'ship_lost' && e.playerId === 'p0')).toBe(false);
 	});
 
+	test('a sheltered kingdom\'s warrior steps ashore from a trapped ship instead of going down with it', () => {
+		const svc = service();
+		svc.tick(1000);
+		World.getWorld().players.p0.shelteredUntil = Date.now() + 60000;
+		piece('r', 'ROOK', 3, -1, 'p0');
+		trap();
+		const result = svc.tick(2000);
+		expect(result.trapped).toEqual([expect.objectContaining({ playerId: 'p0', passengerId: null })]);
+		expect(shipAt(cellAt(3, -1))).toBeNull();
+		const r = pieceById('r');
+		expect(r).not.toBeNull();
+		expect(r.position).not.toEqual({ x: 3, z: -1 });
+		expect(cellAt(r.position.x, r.position.z).some(i => i.type === 'tetromino' && i.player === 'p0')).toBe(true);
+	});
+
 	test('a pawn launch brings ships back, and the mooring rebuild with them', () => {
 		const svc = service();
 		svc.tick(1000);

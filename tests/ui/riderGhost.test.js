@@ -187,6 +187,28 @@ describe('a rider reads aboard its longship', () => {
 		expect(letter.userData.vkGhosted).toBeUndefined();
 	});
 
+	test("the red beacon over a marked raider keeps its own look: no matte, rim or ghost", () => {
+		const { mesh } = pieceMesh('m', { color: 0xd03cc8 });
+		const beacon = new THREE.Group();
+		beacon.name = 'threat-beacon';
+		const beam = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.1, 7, 8, 1, true), new THREE.MeshBasicMaterial({ color: 0xff2020 }));
+		const ring = new THREE.Mesh(new THREE.RingGeometry(0.3, 0.4, 16), new THREE.MeshBasicMaterial({ color: 0xff2020 }));
+		ring.name = 'threat-ring';
+		beacon.add(beam, ring);
+		mesh.add(beacon);
+		gameState.board.cells = { '0,-1': [shipItem(), { type: 'chess', pieceId: 'm' }] };
+		R.syncShips(gameState, boardGroup, THREE, cellsWithShip());
+		pieces.add(mesh);
+		R.animateShips(new THREE.Scene(), gameState, 16);
+		R.animateShips(new THREE.Scene(), gameState, 16);
+		for (const part of [beam, ring]) {
+			expect(part.children).toHaveLength(0);
+			expect(part.userData.vkOrigMat).toBeUndefined();
+			expect(part.material.color.getHex()).toBe(0xff2020);
+		}
+		expect(ghostsOf(mesh).length).toBeGreaterThan(0);              // the piece itself still has its ghost
+	});
+
 	test('a drowned stand-in goes under without its ghost', () => {
 		const { e } = board('q');
 		window.dispatchEvent(new CustomEvent('tetches:ship', { detail: { kind: 'sunk', shipId: 's1', passengerId: 'q' } }));

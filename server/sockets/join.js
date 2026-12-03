@@ -101,6 +101,7 @@ function registerJoinHandlers(socket, ctx) {
 			// doesn't renew it), from the saved disconnect time so a
 			// restart doesn't hand it to everyone.
 			const cameOnline = Sessions.takeCameOnline(playerId);
+			if (isFirstWorldEntry) captureShield.founded(World.getWorld(), playerId);
 			const shelteredUntil = isFirstWorldEntry
 				? captureShield.shelter(World.getWorld(), playerId, captureShield.SHIELD.NEW_KINGDOM_MS)
 				: (cameOnline && captureShield.awayLongEnough(player)

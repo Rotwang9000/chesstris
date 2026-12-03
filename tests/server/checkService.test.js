@@ -24,6 +24,8 @@ jest.mock('../../server/world/World', () => ({
 
 jest.mock('../../server/game/pieces', () => ({
 	removePiece: jest.fn(),
+	stripChessMarker: jest.fn(),
+	relocatePiece: jest.fn(),
 	REMOVAL_REASONS: { CAPTURED: 'captured' },
 }));
 
@@ -223,5 +225,81 @@ describe('checkService', () => {
 		expect(service.isPlayerInCheck(world, 'def')).toBe(true);
 		expect(world.pendingCheck).toBeNull();
 		expect(world.pendingChecks.def.attackerId).toBe('atk');
+	});
+
+	describe('a young kingdom\'s king (captureShield, 2026-12-03)', () => {
+		const captureShield = require('../../server/world/captureShield');
+		const emitted = () => io.to.mock.results.flatMap(r => r.value.emit.mock.calls);
+
+		beforeEach(() => {
+			world.homeZones = { def: { x: 10, z: 10, width: 4, height: 2 } };
+			world.board.cells = { '11,10': [{ type: 'home', player: 'def' }] };
+			captureShield.founded(world, 'def');
+			pieces.removePiece.mockClear();
+			pieces.relocatePiece.mockImplementation((_w, piece, q) => { piece.position = { x: q.x, z: q.z }; return true; });
+		});
+
+		test('a lost check sends the king home instead of the realm falling', () => {
+			openCheck();
+			service.expireCheck('w1', 'def');
+			expect(kingCaptureService.executeKingCapture).not.toHaveBeenCalled();
+			expect(pieces.removePiece).not.toHaveBeenCalled();
+			expect(world.king.position).toEqual({ x: 11, z: 10 });
+			expect(world.board.cells['11,10'].some(i => i.type === 'chess' && i.pieceId === 'k1')).toBe(true);
+			expect(world.players.def.kingEscapes).toBe(1);
+			expect(world.pendingChecks.def).toBeUndefined();
+			const fled = emitted().find(([ev]) => ev === 'king_fled');
+			expect(fled[1]).toMatchObject({ defenderId: 'def', attackerId: 'atk', escapesLeft: 1, to: { x: 11, z: 10 } });
+			expect(emitted().some(([ev, p]) => ev === 'chess_check_cleared' && p.reason === 'king_fled')).toBe(true);
+		});
+
+		test('its attackers always warn, past their usual two', () => {
+			for (let i = 0; i < service.MAX_CHECK_DEFERS_PER_PIECE; i++) {
+				expect(openCheck()).toBeTruthy();
+				service.cancelCheck(world, 'escaped', 'def');
+			}
+			expect(service.canDeferCapture(world, world.attacker, 'def')).toBe(true);
+			expect(openCheck()).toBeTruthy();
+		});
+
+		test('after its escapes are spent, the usual rules: warned, then the realm falls', () => {
+			for (let i = 0; i < captureShield.SHIELD.YOUNG_KING_ESCAPES; i++) {
+				openCheck();
+				service.expireCheck('w1', 'def');
+			}
+			expect(kingCaptureService.executeKingCapture).not.toHaveBeenCalled();
+			// the escapes cost the attacker none of its warnings: the next
+			// attack is still a check, as the defender was told
+			expect(service.canDeferCapture(world, world.attacker, 'def')).toBe(true);
+			expect(openCheck()).toBeTruthy();
+			service.expireCheck('w1', 'def');
+			expect(kingCaptureService.executeKingCapture).toHaveBeenCalledWith('atk', 'def');
+		});
+
+		test('it flees to the nearest square of its own that no enemy attacks', () => {
+			world.board.cells['12,10'] = [{ type: 'tetromino', player: 'def' }];
+			world.board.cells['20,10'] = [{ type: 'tetromino', player: 'def' }];
+			// the rook reaches every square but (20,10)
+			gameManager.chessManager.isValidChessMove.mockImplementation((_w, _p, x, z) => !(x === 20 && z === 10));
+			openCheck();
+			gameManager.chessManager.isValidChessMove.mockImplementation((_w, _p, x, z) => !(x === 20 && z === 10));
+			service.expireCheck('w1', 'def');
+			expect(world.king.position).toEqual({ x: 20, z: 10 });
+			const fled = emitted().find(([ev]) => ev === 'king_fled');
+			expect(fled[1].to).toEqual({ x: 20, z: 10 });
+		});
+
+		test('young only for a while; bots and battle seats never', () => {
+			const now = Date.now();
+			expect(captureShield.youngKingMayFlee(world, 'def', now)).toBe(true);
+			expect(captureShield.youngKingMayFlee(world, 'def', now + captureShield.SHIELD.YOUNG_KINGDOM_MS + 1)).toBe(false);
+			world.players.bot = { isComputer: true };
+			captureShield.founded(world, 'bot');
+			expect(captureShield.youngKingMayFlee(world, 'bot')).toBe(false);
+			world.players.seat = { battleId: 'b1' };
+			captureShield.founded(world, 'seat');
+			expect(captureShield.youngKingMayFlee(world, 'seat')).toBe(false);
+			expect(captureShield.youngKingMayFlee(world, 'atk')).toBe(false);   // never founded (an old save)
+		});
 	});
 });

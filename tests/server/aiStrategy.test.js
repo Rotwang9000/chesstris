@@ -69,6 +69,29 @@ describe('AI hunt strategy', () => {
 		expect(focus.distance).toBe(manhattan({ x: 0, z: 0 }, { x: 10, z: 0 }));
 	});
 
+	test('a sheltered kingdom is no target: bots march on the next nearest, or none', () => {
+		World.resetWorld();
+		Sessions.clearAll();
+		const world = World.getWorld();
+		world.players = {
+			ai: { isComputer: true },
+			fresh: { shelteredUntil: Date.now() + 60000 },
+			old: {},
+		};
+		world.chessPieces = [
+			{ id: 'ak', type: 'KING', player: 'ai', position: { x: 0, z: 0 } },
+			{ id: 'fk', type: 'KING', player: 'fresh', position: { x: 3, z: 0 } },
+			{ id: 'ok', type: 'KING', player: 'old', position: { x: 30, z: 0 } },
+		];
+		expect(nearestEnemyFocus(world, 'ai').piece.id).toBe('ok');
+		expect(hasAttackOpportunity(world, 'ai')).toBe(false);
+		world.chessPieces.pop();
+		expect(nearestEnemyFocus(world, 'ai')).toBeNull();
+		world.players.fresh.shelteredUntil = 0;
+		expect(nearestEnemyFocus(world, 'ai').piece.id).toBe('fk');
+		expect(hasAttackOpportunity(world, 'ai')).toBe(true);
+	});
+
 	test('AI capture of a rook lands in the basket', () => {
 		World.resetWorld();
 		Sessions.clearAll();
@@ -121,5 +144,39 @@ describe('AI hunt strategy', () => {
 				originalOwnerName: 'Human',
 			}),
 		]);
+	});
+
+	test('a bot never drops the piece that clears the line under its own king', () => {
+		World.resetWorld();
+		Sessions.clearAll();
+		const world = World.getWorld();
+		const boardManager = new BoardManager();
+		const islandManager = new IslandManager();
+		const gameManager = {
+			boardManager,
+			chessManager: new ChessManager(boardManager, islandManager),
+			tetrominoManager: new TetrominoManager(boardManager, islandManager),
+			activityLog: null,
+		};
+		world.players.ai = { id: 'ai', isComputer: true };
+		// a row of 7 with the king on it, a gap at x=7
+		for (let x = 0; x < 7; x++) world.board.cells[`${x},0`] = [{ type: 'tetromino', player: 'ai' }];
+		world.board.cells['3,0'].push({ type: 'chess', player: 'ai', pieceId: 'ak', pieceType: 'king' });
+		world.chessPieces = [{ id: 'ak', type: 'KING', player: 'ai', position: { x: 3, z: 0 } }];
+		const before = JSON.stringify(world.board.cells);
+		const ai = createAiActions({
+			io: { to: () => ({ emit: () => {} }) },
+			gameManager,
+			broadcaster: { broadcastGameUpdate: () => {} },
+			integrityService: { runIslandIntegrityPass: () => {} },
+			spectatorRegistry: null,
+			lineClearService: { runCascade: () => Promise.resolve() },
+		});
+		const dot = [[1]];
+		expect(ai.wouldClearUnderOwnKing(world, 'ai', dot, 7, 0)).toBe(true);   // fills the gap: the row clears
+		expect(ai.wouldClearUnderOwnKing(world, 'ai', dot, 7, 1)).toBe(false);  // elsewhere
+		expect(JSON.stringify(world.board.cells)).toBe(before);                 // the probe left no trace
+		world.board.cells['3,0'].unshift({ type: 'home', player: 'ai' });       // a king at home is safe
+		expect(ai.wouldClearUnderOwnKing(world, 'ai', dot, 7, 0)).toBe(false);
 	});
 });

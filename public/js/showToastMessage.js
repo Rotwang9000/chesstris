@@ -81,6 +81,27 @@ export function topHudBottom(span = null) {
 	return bottom;
 }
 
+/**
+ * The top HUD's boxes (Next piece, the Longship card and the stack under
+ * it, the round buttons): a toast moved out of something else's way
+ * must not land on them (seen 2026-12-03 on a 360x640 phone: dodging
+ * the falling piece put a toast over the Longship card).
+ */
+function topHudRects() {
+	if (typeof document === 'undefined' || typeof window === 'undefined') return [];
+	const vh = window.innerHeight;
+	const out = [];
+	for (const sel of TOP_HUD) {
+		const el = document.querySelector(sel);
+		if (!el) continue;
+		const q = el.getBoundingClientRect();
+		if (q.height > 0 && q.width > 0 && q.top < vh * 0.4) out.push(q);
+	}
+	return out;
+}
+
+const overlaps = (t, top, q) => t.left < q.right && t.right > q.left && top < q.bottom && top + t.height > q.top;
+
 function keepClearOf(container) {
 	let r = null;
 	try { r = _avoider ? _avoider() : null; } catch (_e) { r = null; }
@@ -92,7 +113,8 @@ function keepClearOf(container) {
 	if (!rects.length) return;
 	const t = container.getBoundingClientRect();
 	if (!(t.height > 0)) return;
-	const hits = (top) => rects.some(q => t.left < q.right && t.right > q.left && top < q.bottom && top + t.height > q.top);
+	const blockers = rects.concat(topHudRects());
+	const hits = (top) => blockers.some(q => overlaps(t, top, q));
 	if (!hits(t.top)) return;
 	const vh = window.innerHeight;
 	const current = parseFloat(container.style.bottom) || 0;
@@ -354,8 +376,12 @@ function clearOfTip(container) {
 	if (!(r.height > 0) || !(t.height > 0)) return;
 	if (!(t.left < r.right && t.right > r.left && t.top < r.bottom && t.bottom > r.top)) return;
 	const vh = window.innerHeight;
+	const hud = topHudRects();
+	const above = r.top - 10 - t.height;
 	if (r.bottom + 10 + t.height <= vh - 8) container.style.bottom = `${Math.round(vh - r.bottom - 10 - t.height)}px`;
-	else if (r.top - 10 - t.height >= 8) container.style.bottom = `${Math.round(vh - r.top + 10)}px`;
+	// (above the tip only when that keeps off the top HUD: better over
+	// a tip that goes away than over the buttons)
+	else if (above >= 8 && !hud.some(q => overlaps(t, above, q))) container.style.bottom = `${Math.round(vh - r.top + 10)}px`;
 }
 
 /** Toasts docked in a dialog: first thing in the card, pinned to its top as it scrolls. */

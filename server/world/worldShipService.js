@@ -11,6 +11,8 @@ const World = require('./World');
 const Sessions = require('./Sessions');
 const worldShips = require('./worldShips');
 const pieces = require('../game/pieces');
+const moveAudit = require('../game/moveAudit');
+const { shelterRefuge } = require('./shelterRefuge');
 
 const WORLD_SHIP_TICK_MS = 2000;
 
@@ -22,6 +24,12 @@ function createWorldShipService({ gameManager, broadcaster, persistence, io, act
 		const result = worldShips.reconcile(world, {
 			now,
 			hasPathToKing: (x, z, pid) => gameManager.islandManager.hasPathToKing(world, x, z, pid),
+			rescuePiece: (piece) => {
+				const spot = shelterRefuge(world, piece);
+				if (!spot) return false;
+				moveAudit.gravity(piece, piece.position, spot, { note: 'sheltered: off a trapped ship' });
+				return pieces.relocatePiece(world, piece, spot);
+			},
 			removePiece: (piece, why) => pieces.removePiece(world, piece, {
 				reason: why === 'ship_trapped' ? pieces.REMOVAL_REASONS.SHIP_TRAPPED : pieces.REMOVAL_REASONS.RAID_EXPIRED,
 				activityLog,

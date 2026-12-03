@@ -155,6 +155,9 @@ function createAiActions({
 				world, tetromino, x, z, 0, computerId
 			);
 			if (!canPlace) continue;
+			// (and not a drop that clears the line under our own king: off
+			// its home it would drown — bot kings lost ~200 lives a day so)
+			if (wouldClearUnderOwnKing(world, computerId, shape, x, z)) continue;
 
 			const placedCells = gameManager.tetrominoManager.placeTetromino(world, tetromino, x, z, computerId);
 			computerPlayer.lastTetrominoPlacement = { x, z };
@@ -198,6 +201,53 @@ function createAiActions({
 			return true;
 		}
 		return false;
+	}
+
+	/**
+	 * Would dropping `shape` at (x, z) complete a line through the
+	 * square of our own king (one not on a home square, which a clear
+	 * leaves alone)? Only drops in the king's row or column are tried:
+	 * the cells are laid on for a moment, the clear detector asked, and
+	 * the board put back as it was.
+	 */
+	function wouldClearUnderOwnKing(world, computerId, shape, x, z) {
+		const king = (world.chessPieces || []).find(
+			p => p && String(p.player) === String(computerId) && String(p.type).toUpperCase() === 'KING' && p.position
+		);
+		if (!king || !Array.isArray(shape)) return false;
+		const kx = king.position.x;
+		const kz = king.position.z;
+		const boardCells = world.board && world.board.cells;
+		if (!boardCells) return false;
+		const kingCell = boardCells[`${kx},${kz}`];
+		if (Array.isArray(kingCell) && kingCell.some(i => i && i.type === 'home')) return false;
+		const squares = [];
+		for (let i = 0; i < shape.length; i++) {
+			for (let j = 0; j < (shape[i] || []).length; j++) {
+				if (shape[i][j]) squares.push({ x: x + j, z: z + i });
+			}
+		}
+		if (!squares.some(q => q.x === kx || q.z === kz)) return false;
+		const saved = new Map();
+		for (const q of squares) {
+			const key = `${q.x},${q.z}`;
+			saved.set(key, Object.prototype.hasOwnProperty.call(boardCells, key) ? boardCells[key] : undefined);
+			const keep = Array.isArray(boardCells[key]) ? boardCells[key].filter(it => it && it.type === 'home') : [];
+			boardCells[key] = [...keep, { type: 'tetromino', pieceType: 'probe', player: computerId }];
+		}
+		let hit = false;
+		try {
+			const found = gameManager.boardManager.findClearableLines(world);
+			hit = (found.cells || []).some(c => c.x === kx && c.z === kz);
+		} catch (_e) {
+			hit = false;
+		} finally {
+			for (const [key, was] of saved) {
+				if (was === undefined) delete boardCells[key];
+				else boardCells[key] = was;
+			}
+		}
+		return hit;
 	}
 
 	function collectPlacementAnchors(world, computerId) {
@@ -1228,6 +1278,7 @@ function createAiActions({
 		performCheckEscape,
 		maybeSail,
 		prefersChessMove,
+		wouldClearUnderOwnKing,
 	};
 }
 

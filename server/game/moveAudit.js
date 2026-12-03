@@ -72,9 +72,9 @@ function sail(passenger, shipId, from, to, { logger = console } = {}) {
 }
 
 /** Gravity slid a piece. */
-function gravity(piece, from, to, { logger = console } = {}) {
+function gravity(piece, from, to, { logger = console, note = '' } = {}) {
 	if (!piece || !from || !to || (from.x === to.x && from.z === to.z)) return;
-	logger.log(`[Gravity] ${label(piece)} ${at(from)} → ${at(to)}`);
+	logger.log(`[Gravity] ${label(piece)} ${at(from)} → ${at(to)}${note ? ` (${note})` : ''}`);
 }
 
 module.exports = { knightShape, chessMove, sail, gravity };

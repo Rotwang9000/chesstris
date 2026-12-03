@@ -311,6 +311,16 @@ export function describeEvent(ev) {
 				target: null,
 			};
 		}
+		case 'king_fled': {
+			const att = resolvePlayerName(ev.payload?.attackerId, null);
+			const def = resolvePlayerName(ev.payload?.defenderId, null);
+			return {
+				icon: '\u265A',
+				color: '#9cf',
+				text: `${def}'s young king slipped away home from ${att}'s check`,
+				target: ev.payload?.to || null,
+			};
+		}
 		case 'chess_piece_captured': {
 			const cap = ev.payload.capturedBy || {};
 			const capName = resolvePlayerName(cap.playerId, cap.playerName);

@@ -47,7 +47,8 @@ function chipEl(create) {
 	if (!panel) return null;
 	el = document.createElement('div');
 	el.id = SHELTER_CHIP_ID;
-	el.title = 'No one can take your pieces until this runs out. Capturing or checking a king ends it early.';
+	el.title = 'No one can take your pieces until this runs out. Capturing or checking a king ends it early. '
+		+ 'For your first 10 minutes, a king caught in check slips away home (twice) instead of the kingdom falling.';
 	const hint = document.getElementById('next-piece-hint');
 	if (hint && hint.parentNode === panel) hint.after(el);
 	else panel.appendChild(el);

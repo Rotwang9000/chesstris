@@ -165,5 +165,6 @@ export function updateThreatBeacons(group, now = Date.now(), { toast = showToast
 		}
 	}
 	// A piece that wore one and has left the board (captured, sunk).
-	for (const id of wearing) if (!seen.has(id)) wearing.delete(id);
+	for (const id of wearing) if (!seen.has(id)) { wearing.delete(id); announcedAboard.delete(id); }
+	for (const id of announcedAboard.keys()) if (!seen.has(id)) announcedAboard.delete(id);
 }

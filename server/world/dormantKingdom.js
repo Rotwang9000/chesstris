@@ -232,6 +232,8 @@ function createDormantKingdomService({ gameManager, broadcaster, persistence, in
 		const result = restoreKingdom(playerId, mode, playerName);
 		if (result && result.success) {
 			const until = captureShield.shelter(World.getWorld(), playerId, captureShield.SHIELD.NEW_KINGDOM_MS);
+			// (a kingdom started afresh is a young one; a relocated army is not)
+			if (mode === 'fresh') captureShield.founded(World.getWorld(), playerId);
 			result.shelteredMs = until ? Math.max(0, until - Date.now()) : 0;
 		}
 		return result;

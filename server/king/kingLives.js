@@ -162,6 +162,73 @@ function findRespawnCell(world, playerId, targetX, targetZ, maxRadius = 6) {
 	return { x: targetX, z: targetZ, needsAnchor: true };
 }
 
+/**
+ * Put `piece` (a king) back on the best square of its home (see
+ * findRespawnCell). Shared by a life lost and a young king fleeing a
+ * check (king/checkService.js).
+ */
+function respawnKing({ world, player, playerId, piece }) {
+	const oldPos = piece.position || piece;
+	const fromX = Number.isFinite(oldPos?.x) ? oldPos.x : null;
+	const fromZ = Number.isFinite(oldPos?.z) ? oldPos.z : null;
+	const zone = world.homeZones ? world.homeZones[playerId] : null;
+	const centre = homeZoneCentre(zone) || { x: 0, z: 0 };
+	const target = findRespawnCell(world, playerId, centre.x, centre.z);
+
+	// Strip the king's current chess marker before we move it so
+	// the destination cell isn't left with a stale "king is also
+	// here" item.
+	pieces.stripChessMarker(world, piece);
+
+	piece.position = { x: target.x, z: target.z };
+	piece.lastRespawnAt = Date.now();
+	piece.lastRespawnReason = piece.lastRespawnReason || null;
+
+	const key = `${target.x},${target.z}`;
+	const existing = Array.isArray(world.board.cells[key])
+		? world.board.cells[key].slice()
+		: [];
+	// Remove any other chess marker that lingered on the cell
+	// (`findRespawnCell` skips those, but the fallback may have
+	// landed on one). The bumped piece doesn't get re-homed — it
+	// just falls out of play; rare enough we accept it.
+	const withoutChess = existing.filter(item => !(item && item.type === 'chess'));
+	// Only stamp a fresh king anchor when the destination doesn't
+	// already have player-owned content. `findRespawnCell` prefers
+	// existing owned cells precisely so the king lands on supported
+	// ground instead of floating on a newly minted island.
+	if (target.needsAnchor) {
+		withoutChess.push({
+			type: 'tetromino',
+			pieceType: 'king_anchor',
+			player: playerId,
+			placedAt: Date.now(),
+			isKingAnchor: true,
+		});
+	}
+	withoutChess.push({
+		type: 'chess',
+		player: playerId,
+		pieceId: piece.id,
+		pieceType: 'king',
+		chessPiece: piece,
+	});
+	world.board.cells[key] = withoutChess;
+
+	// Reset any "ghost-player about to be reaped" / lone-king
+	// flags so the player isn't immediately removed again after
+	// respawning into an empty island.
+	if (player) {
+		player.pendingRespawn = false;
+		player.lastActiveAt = Date.now();
+	}
+
+	return {
+		from: (fromX != null && fromZ != null) ? { x: fromX, z: fromZ } : null,
+		to: { x: target.x, z: target.z },
+	};
+}
+
 function createKingLifeService({
 	io,
 	broadcaster,
@@ -259,68 +326,6 @@ function createKingLifeService({
 		return true;
 	}
 
-	function respawnKing({ world, player, playerId, piece }) {
-		const oldPos = piece.position || piece;
-		const fromX = Number.isFinite(oldPos?.x) ? oldPos.x : null;
-		const fromZ = Number.isFinite(oldPos?.z) ? oldPos.z : null;
-		const zone = world.homeZones ? world.homeZones[playerId] : null;
-		const centre = homeZoneCentre(zone) || { x: 0, z: 0 };
-		const target = findRespawnCell(world, playerId, centre.x, centre.z);
-
-		// Strip the king's current chess marker before we move it so
-		// the destination cell isn't left with a stale "king is also
-		// here" item.
-		pieces.stripChessMarker(world, piece);
-
-		piece.position = { x: target.x, z: target.z };
-		piece.lastRespawnAt = Date.now();
-		piece.lastRespawnReason = piece.lastRespawnReason || null;
-
-		const key = `${target.x},${target.z}`;
-		const existing = Array.isArray(world.board.cells[key])
-			? world.board.cells[key].slice()
-			: [];
-		// Remove any other chess marker that lingered on the cell
-		// (`findRespawnCell` skips those, but the fallback may have
-		// landed on one). The bumped piece doesn't get re-homed — it
-		// just falls out of play; rare enough we accept it.
-		const withoutChess = existing.filter(item => !(item && item.type === 'chess'));
-		// Only stamp a fresh king anchor when the destination doesn't
-		// already have player-owned content. `findRespawnCell` prefers
-		// existing owned cells precisely so the king lands on supported
-		// ground instead of floating on a newly minted island.
-		if (target.needsAnchor) {
-			withoutChess.push({
-				type: 'tetromino',
-				pieceType: 'king_anchor',
-				player: playerId,
-				placedAt: Date.now(),
-				isKingAnchor: true,
-			});
-		}
-		withoutChess.push({
-			type: 'chess',
-			player: playerId,
-			pieceId: piece.id,
-			pieceType: 'king',
-			chessPiece: piece,
-		});
-		world.board.cells[key] = withoutChess;
-
-		// Reset any "ghost-player about to be reaped" / lone-king
-		// flags so the player isn't immediately removed again after
-		// respawning into an empty island.
-		if (player) {
-			player.pendingRespawn = false;
-			player.lastActiveAt = Date.now();
-		}
-
-		return {
-			from: (fromX != null && fromZ != null) ? { x: fromX, z: fromZ } : null,
-			to: { x: target.x, z: target.z },
-		};
-	}
-
 	function emitRespawn({
 		world, playerId, playerName, piece,
 		from, to, remainingLives, reason,
@@ -412,5 +417,6 @@ function createKingLifeService({
 module.exports = {
 	createKingLifeService,
 	findRespawnCell,
+	respawnKing,
 	KING_INITIAL_LIVES,
 };

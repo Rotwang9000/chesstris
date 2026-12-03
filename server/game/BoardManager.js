@@ -8,6 +8,7 @@ const { validateCoordinates, log } = require('./GameUtilities');
 const cells = require('./cells');
 const moveAudit = require('./moveAudit');
 const pieceLifecycle = require('./pieces');
+const { shelterRefuge } = require('../world/shelterRefuge');
 
 class BoardManager {
 	/**
@@ -927,6 +928,21 @@ class BoardManager {
 			// client draws no tile for it), and "landing" there left the
 			// piece hovering.
 			if (!Array.isArray(cellContents) || !cellContents.some(cells.isStandableItem)) {
+				// A sheltered kingdom's piece steps to its own ground instead.
+				const refuge = shelterRefuge(game, piece);
+				if (refuge) {
+					moveAudit.gravity(piece, { x: targetX, z: targetZ }, refuge, { note: 'sheltered: kept out of the water' });
+					pieceLifecycle.relocatePiece(game, piece, refuge);
+					outcomes.push({
+						pieceId: airborne.pieceId,
+						pieceOwner,
+						x: refuge.x,
+						z: refuge.z,
+						outcome: 'landed',
+						sheltered: true,
+					});
+					continue;
+				}
 				// No cell beneath — fall into the water.  Kings get a
 				// chance to spend a life and respawn at home first.
 				pieceLifecycle.removePiece(game, piece, {
@@ -961,7 +977,12 @@ class BoardManager {
 				const blockerIsHere = !!(blockerPiece && blockerPiece.position
 					&& blockerPiece.position.x === targetX
 					&& blockerPiece.position.z === targetZ);
-				if (blockerIsHere) {
+				const blockerRefuge = blockerIsHere ? shelterRefuge(game, blockerPiece) : null;
+				if (blockerRefuge) {
+					// (a sheltered kingdom's piece makes room rather than going over the side)
+					moveAudit.gravity(blockerPiece, { x: targetX, z: targetZ }, blockerRefuge, { note: `sheltered: made room for ${piece.id}` });
+					pieceLifecycle.relocatePiece(game, blockerPiece, blockerRefuge);
+				} else if (blockerIsHere) {
 					pieceLifecycle.removePiece(game, blockerPiece, {
 						reason: pieceLifecycle.REMOVAL_REASONS.KNOCKED_OFF,
 						activityLog,
