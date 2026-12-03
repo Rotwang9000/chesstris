@@ -47,6 +47,7 @@
 
 const World = require('../world/World');
 const pieces = require('../game/pieces');
+const captureShield = require('../world/captureShield');
 const {
 	checksOf,
 	allChecks,
@@ -151,6 +152,9 @@ function createCheckService({
 			maxAttempts: MAX_CHECK_DEFERS_PER_PIECE,
 		};
 		checksOf(world)[String(defenderId)] = check;
+		// A check is a strike: a sheltered attacker gives the shelter up
+		// (the defender must be free to take the checking piece).
+		captureShield.struck(world, attackerId);
 
 		const timer = setTimeout(() => expireCheck(world.id, defenderId), CHECK_DEADLINE_MS);
 		timers.set(String(defenderId), timer);
@@ -235,8 +239,10 @@ function createCheckService({
 		if (attacker && attacker.position && king && king.position
 			&& String(king.player) === String(snapshot.defenderId)) {
 			try {
+				// (an attack, whatever the capture rules of the moment:
+				// a pending reply or shelter doesn't lift a check)
 				stillThreatens = gameManager.chessManager.isValidChessMove(
-					world, attacker, king.position.x, king.position.z
+					world, attacker, king.position.x, king.position.z, { threatOnly: true }
 				);
 			} catch (_e) { stillThreatens = false; }
 		}
@@ -375,7 +381,7 @@ function createCheckService({
 		for (const opp of world.chessPieces) {
 			if (!opp || String(opp.player) === String(check.defenderId)) continue;
 			try {
-				if (gameManager.chessManager.isValidChessMove(world, opp, kingX, kingZ)) {
+				if (gameManager.chessManager.isValidChessMove(world, opp, kingX, kingZ, { threatOnly: true })) {
 					stillThreatenedBy = opp;
 					break;
 				}

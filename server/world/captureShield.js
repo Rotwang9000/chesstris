@@ -90,6 +90,7 @@ function shieldVeto(world, attackerId, ownerId, now = Date.now()) {
  */
 function noteCapture(world, attackerId, victimId, now = Date.now()) {
 	if (attackerId == null || victimId == null || String(attackerId) === String(victimId)) return;
+	struck(world, attackerId, now);
 	const victim = recordOf(world, victimId);
 	const attacker = recordOf(world, attackerId);
 	if (!inWorld(victim) || !inWorld(attacker)) return;
@@ -99,7 +100,15 @@ function noteCapture(world, attackerId, victimId, now = Date.now()) {
 	for (const [id, at] of Object.entries(victim.answerDue)) {
 		if (now - Number(at) >= SHIELD.REPLY_MS && id !== String(attackerId)) delete victim.answerDue[id];
 	}
-	if (Number(attacker.shelteredUntil) > now) attacker.shelteredUntil = 0;
+}
+
+/**
+ * `playerId` struck at someone (a capture, or a check on a king): a
+ * ruler who strikes is fair game, so any shelter they had is over.
+ */
+function struck(world, playerId, now = Date.now()) {
+	const record = recordOf(world, playerId);
+	if (record && Number(record.shelteredUntil) > now) record.shelteredUntil = 0;
 }
 
 /**
@@ -115,6 +124,16 @@ function shelter(world, playerId, ms, now = Date.now()) {
 	return record.shelteredUntil;
 }
 
+/**
+ * Was this ruler away long enough to earn the return shelter? From the
+ * record's saved `lastDisconnectAt` (stamped when the last socket
+ * closes); never seen to leave: no.
+ */
+function awayLongEnough(record, now = Date.now()) {
+	const left = Number(record && record.lastDisconnectAt) || 0;
+	return left > 0 && now - left >= SHIELD.RETURN_AWAY_MIN_MS;
+}
+
 /** Seconds of shelter left for a player (0 when none), for the client. */
 function shelterLeftMs(world, playerId, now = Date.now()) {
 	const record = recordOf(world, playerId);
@@ -127,6 +146,8 @@ module.exports = {
 	SHIELD_TEXT,
 	shieldVeto,
 	noteCapture,
+	struck,
 	shelter,
+	awayLongEnough,
 	shelterLeftMs,
 };

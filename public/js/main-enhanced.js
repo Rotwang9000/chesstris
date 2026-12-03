@@ -4,6 +4,7 @@
  * This file initializes the enhanced game core with Russian theme.
  */
 
+import { announceShelter } from './shelterNotice.js';
 import * as gameCore from './enhanced-gameCore.js';
 import * as debugUtils from './utils/debugUtils.js';
 import * as NetworkManager from './utils/networkManager.js';
@@ -647,13 +648,7 @@ async function joinGameAfterConnection(gameId = null) {
 
 			// A fair start (server/world/captureShield.js): say so once
 			// the arrival has settled.
-			if (Number(result.shelteredMs) > 5000) {
-				const secs = Math.round(Number(result.shelteredMs) / 1000);
-				setTimeout(() => showToastNotification(
-					`Your kingdom is sheltered for ${secs}s: no one can take your pieces yet. Capturing ends the shelter.`,
-					{ duration: 6000, variant: 'success' },
-				), 3000);
-			}
+			announceShelter(result.shelteredMs, { toast: showToastNotification });
 
 			if (result.playerName && result.playerName !== 'Guest') {
 				try { localStorage.setItem('playerName', result.playerName); } catch (_e) { /* ignore */ }

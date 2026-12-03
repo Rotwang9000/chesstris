@@ -43,19 +43,17 @@ const aliasToPlayer = new Map();
  * @param {string} playerId
  * @returns {SocketSession}
  */
-/** playerId → when their last socket closed (ms). */
-const offlineSince = new Map();
-/** playerId → how long they had been away when they last came online (ms). */
-const lastAway = new Map();
+/**
+ * Players who came online (first socket) and haven't yet been offered
+ * the return shelter (world/captureShield.js) for it. Taken once by
+ * join_game, so re-sending join_game or opening a second tab doesn't
+ * renew it; cleared when the player goes offline, so it never grows
+ * beyond the players online.
+ */
+const cameOnline = new Set();
 
 function bind(socket, playerId) {
-	if (!socketsByPlayer.has(playerId)) {
-		// Coming online: how long were they gone? (Not seen since this
-		// server started: a long time.)
-		const since = offlineSince.get(playerId);
-		lastAway.set(playerId, since == null ? Infinity : Date.now() - since);
-		offlineSince.delete(playerId);
-	}
+	if (!socketsByPlayer.has(playerId)) cameOnline.add(playerId);
 	const session = {
 		playerId,
 		isSpectator: false,
@@ -84,20 +82,18 @@ function unbind(socketId) {
 		set.delete(socketId);
 		if (set.size === 0) {
 			socketsByPlayer.delete(session.playerId);
-			offlineSince.set(session.playerId, Date.now());
+			cameOnline.delete(session.playerId);
 		}
 	}
 	return session;
 }
 
 /**
- * How long this player had been away when they last came online (ms;
- * Infinity when not seen since the server started). captureShield's
- * return shelter reads it, so a reload doesn't buy one.
+ * Did this player just come online (no other socket was open), with the
+ * return shelter not yet offered? True once per coming online.
  */
-function lastAwayMs(playerId) {
-	const away = lastAway.get(playerId);
-	return away == null ? Infinity : away;
+function takeCameOnline(playerId) {
+	return cameOnline.delete(playerId);
 }
 
 function bySocketId(socketId) {
@@ -198,12 +194,11 @@ function clearAll() {
 	bySocket.clear();
 	socketsByPlayer.clear();
 	aliasToPlayer.clear();
-	offlineSince.clear();
-	lastAway.clear();
+	cameOnline.clear();
 }
 
 module.exports = {
-	lastAwayMs,
+	takeCameOnline,
 	bind,
 	unbind,
 	bySocketId,

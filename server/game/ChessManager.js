@@ -1183,8 +1183,8 @@ class ChessManager {
 	 * Fast yes/no validity check used by the socket server and AI.
 	 * Implementation lives in `./chess/moveValidation.js`.
 	 */
-	isValidChessMove(game, piece, toX, toZ) {
-		return moveValidation.isValidChessMove(this._validationCtx(), game, piece, toX, toZ);
+	isValidChessMove(game, piece, toX, toZ, opts = {}) {
+		return moveValidation.isValidChessMove(this._validationCtx(), game, piece, toX, toZ, opts);
 	}
 
 	/**

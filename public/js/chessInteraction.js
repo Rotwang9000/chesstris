@@ -837,7 +837,16 @@ export function highlightValidMoves(validMoves) {
 		addDeckMarkers(window.moveHighlightsGroup, validMoves, {
 			THREE,
 			toWorld: sq => translatePosition({ x: sq.x, z: sq.z }, gameState, true),
-			deckY: () => SHIP_DECK_Y,
+			// (each render profile's longship has its own deck height: read
+			// it off the ship beside the square, as the rings above do)
+			deckY: (x, z) => {
+				for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+					if (!cellHasShip(cellItems(gameState, x + dx, z + dz))) continue;
+					const pose = passengerPose(gameState, x + dx, z + dz);
+					if (pose && Number.isFinite(pose.y)) return Math.max(SHIP_DECK_Y, pose.y + 0.08);
+				}
+				return SHIP_DECK_Y;
+			},
 		});
 	} catch (_e) { /* markers are a hint only */ }
 }

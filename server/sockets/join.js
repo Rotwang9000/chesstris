@@ -96,10 +96,14 @@ function registerJoinHandlers(socket, ctx) {
 
 			// A fair start (world/captureShield.js): a new kingdom, or one
 			// whose ruler has been away a while, can't be captured from
-			// for a moment. (A reload doesn't count as being away.)
+			// for a moment. The return shelter is offered once per coming
+			// online (a reload, a second tab or a repeated join_game
+			// doesn't renew it), from the saved disconnect time so a
+			// restart doesn't hand it to everyone.
+			const cameOnline = Sessions.takeCameOnline(playerId);
 			const shelteredUntil = isFirstWorldEntry
 				? captureShield.shelter(World.getWorld(), playerId, captureShield.SHIELD.NEW_KINGDOM_MS)
-				: (Sessions.lastAwayMs(playerId) >= captureShield.SHIELD.RETURN_AWAY_MIN_MS
+				: (cameOnline && captureShield.awayLongEnough(player)
 					? captureShield.shelter(World.getWorld(), playerId, captureShield.SHIELD.RETURN_MS)
 					: 0);
 

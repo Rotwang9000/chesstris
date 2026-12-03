@@ -10,9 +10,12 @@
  *     a rich `{ valid, error?, piece?, fromX?, ..., castling? }`
  *     object. Used by the socket / chess-move flow.
  *
- *   • `isValidChessMove(ctx, game, piece, toX, toZ)` — fast yes/no
- *     used by `hasValidChessMoves` and the AI driver while it
- *     enumerates candidate moves.
+ *   • `isValidChessMove(ctx, game, piece, toX, toZ, opts?)` — fast
+ *     yes/no used by `hasValidChessMoves` and the AI driver while it
+ *     enumerates candidate moves. `{ threatOnly: true }` asks only
+ *     "does this piece attack that square?": the capture rules of the
+ *     moment (captureShield's shelter and right of reply) are skipped,
+ *     as a check must not lift because a capture is briefly barred.
  *
  * `ctx` is `{ boardManager, buildPieceLocator }` — i.e. the chess
  * manager itself acts as the context. Passing it in (rather than
@@ -111,7 +114,7 @@ function _fullShipEnv(game, playerId, now = Date.now()) {
  * ship the piece is on. Ship rules must already apply. The ordinary
  * veto runs on top with the real squares.
  */
-function _isValidViaDeck(ctx, game, piece, toX, toZ) {
+function _isValidViaDeck(ctx, game, piece, toX, toZ, { threatOnly = false } = {}) {
 	const pos = piece.position || piece;
 	const env = _fullShipEnv(game, piece.player);
 	const pieceAt = ctx.buildPieceLocator(game);
@@ -120,7 +123,7 @@ function _isValidViaDeck(ctx, game, piece, toX, toZ) {
 	const target = pieceAt(toX, toZ);
 	if (target && String(target.player) === String(piece.player)) return false;
 	if (target && _isOwnerPaused(game, target.player)) return false;
-	if (target && captureShield.shieldVeto(game, piece.player, target.player)) return false;
+	if (target && !threatOnly && captureShield.shieldVeto(game, piece.player, target.player)) return false;
 	if (!shipRules.deckMove(env, piece, from, to, pieceAt)) return false;
 	if (shipRules.chessMoveVeto(env, piece, from, to, target || null)) return false;
 	return !_awayRulerVeto(game, piece, toX, toZ);
@@ -388,20 +391,20 @@ function checkPathObstruction(piece, toX, toZ, pieceAt) {
  *
  * @param {ValidationCtx} ctx
  */
-function isValidChessMove(ctx, game, piece, toX, toZ) {
-	if (_isValidDirect(ctx, game, piece, toX, toZ)) return true;
+function isValidChessMove(ctx, game, piece, toX, toZ, opts = {}) {
+	if (_isValidDirect(ctx, game, piece, toX, toZ, opts)) return true;
 	// Longships: a hull's second deck square (shipRules rule 8).
 	try {
 		if (!game || !game.board || !piece || !Number.isFinite(toX) || !Number.isFinite(toZ)) return false;
 		if (!shipRules.mayBoard(piece.type) || !_shipRulesApply(game, piece.player)) return false;
-		return _isValidViaDeck(ctx, game, piece, toX, toZ);
+		return _isValidViaDeck(ctx, game, piece, toX, toZ, opts);
 	} catch (error) {
 		log(`Error validating a deck move: ${error.message}`);
 		return false;
 	}
 }
 
-function _isValidDirect(ctx, game, piece, toX, toZ) {
+function _isValidDirect(ctx, game, piece, toX, toZ, { threatOnly = false } = {}) {
 	try {
 		if (!game || !game.board || !game.board.cells || !piece) return false;
 		const pos = piece.position || piece;
@@ -421,7 +424,7 @@ function _isValidDirect(ctx, game, piece, toX, toZ) {
 		const targetChess = pieceAt(toX, toZ);
 		if (targetChess && String(targetChess.player) === String(pieceOwner)) return false;
 		if (targetChess && _isOwnerPaused(game, targetChess.player)) return false;
-		if (targetChess && captureShield.shieldVeto(game, piece.player, targetChess.player)) return false;
+		if (targetChess && !threatOnly && captureShield.shieldVeto(game, piece.player, targetChess.player)) return false;
 
 		const deltaX = toX - fromX;
 		const deltaZ = toZ - fromZ;
