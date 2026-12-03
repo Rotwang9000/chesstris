@@ -556,6 +556,10 @@ export function updateChessPieces(chessPiecesGroup, camera, gameState) {
 					// Make sure all child meshes are visible and have proper materials
 					if (pieceMesh.traverse && typeof pieceMesh.traverse === 'function') {
 						pieceMesh.traverse(child => {
+							// (not a passenger's rim and see-through ghost, shipRenderer
+							// matteRider: the ghost is meant to be transparent and
+							// shadowless, and the rim casts no shadow of its own)
+							if (child && child.userData && child.userData.vkOutline) return;
 							if (child && child.isMesh) {
 								child.visible = true;
 								child.castShadow = true;
