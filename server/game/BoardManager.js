@@ -708,12 +708,30 @@ class BoardManager {
 	 * inert for the duration of the pause — the line-clear scan
 	 * treats them as gaps so an opponent can't wipe a paused player
 	 * out before they resume.
+	 *
+	 * The ground decides, not the cell's single owner: a visitor's
+	 * chess piece standing on a paused player's terrain leaves the cell
+	 * mixed (`transferOwnership` skips paused owners), and `getOwner`
+	 * returns null for mixed cells — so the line used to clear straight
+	 * through the paused player's land under the visitor.
 	 */
 	_cellIsOwnedByPausedPlayer(game, x, z) {
-		const owner = cells.getOwner(this.getCell(game.board, x, z));
-		if (!owner || !game || !game.players) return false;
-		const player = game.players[owner];
-		return !!(player && player.paused === true);
+		if (!game || !game.players) return false;
+		const contents = this.getCell(game.board, x, z);
+		// A single-owner cell (e.g. a paused player's piece on their own
+		// ground) is frozen as before.
+		const owner = cells.getOwner(contents);
+		if (owner && cells.isPausedOwner(game.players, owner)) return true;
+		if (!Array.isArray(contents)) return false;
+		// Any ground item (terrain, ship deck — not a chess marker, home
+		// overlay, centre / special marker or the neutral battle ring)
+		// that belongs to a paused player protects the cell.
+		return contents.some(item => item
+			&& item.player != null
+			&& item.type !== cells.HOME_TYPE
+			&& cells.isStandableItem(item)
+			&& !cells.isBattleRingItem(item)
+			&& cells.isPausedOwner(game.players, item.player));
 	}
 
 	/**
@@ -1155,17 +1173,24 @@ class BoardManager {
 			const dz = computeShift(king.z, z, clearedRows);
 			if (dx === 0 && dz === 0) continue;
 
-			moves.push({ x, z, dx, dz, contents, owner: anchor.owner });
+			// Manhattan distance to the owner's king, for ordering below.
+			const kingDist = Math.abs(king.x - x) + Math.abs(king.z - z);
+			moves.push({ x, z, dx, dz, contents, owner: anchor.owner, kingDist });
 		}
 
 		// Process moves in dependency order so a cell never lands on top
-		// of another not-yet-moved cell. For each axis the rule is:
-		// move cells trailing the train first, so the spot in front
-		// clears before they slide forward. With combined moves we sort
-		// by "distance left to travel" so further-from-king cells move
-		// last (they have furthest to go and shouldn't overtake closer
-		// cells).
+		// of another not-yet-moved cell: nearest-to-the-owner's-king
+		// first, so the cell in front of a train has already slid on by
+		// the time the one behind it moves. A shift never overshoots the
+		// king, so every destination is strictly nearer the king than
+		// its source — whatever of the same player sits there now was
+		// sorted earlier and has already moved (or been blocked).
+		// Sorting only by shift size used to leave ties in insertion
+		// order, so a vertical I placed beside a cleared row moved its
+		// tail first, hit its own next cell, stayed put, and split the
+		// land (column ended 1,2,3,5,6,7 instead of 2..7).
 		moves.sort((a, b) => {
+			if (a.kingDist !== b.kingDist) return a.kingDist - b.kingDist;
 			const aKey = Math.abs(a.dx) + Math.abs(a.dz);
 			const bKey = Math.abs(b.dx) + Math.abs(b.dz);
 			return aKey - bKey;

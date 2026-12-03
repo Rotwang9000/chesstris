@@ -98,18 +98,34 @@ function collectPlayerFootprint(world, playerId) {
 
 	const zone = world.homeZones?.[playerId] || null;
 
-	return { cells, pieces, zone };
+	return { playerId: pid, cells, pieces, zone };
 }
 
 /**
  * Test whether shifting these cells by (dx, dz) would land on top of
  * another player's content (or off the sparse-board limits).
  *
+ * Also refuses while any footprint cell is shared with another player
+ * (e.g. a raider standing on this player's ground): `applyShift` moves
+ * whole cells but only this player's piece records, so the visitor's
+ * marker would be dragged a square away from its record and the
+ * integrity sweep would end up with a duplicate marker. Drift simply
+ * waits until the visitor has left.
+ *
  * @returns {boolean} True if the shift is safe.
  */
 function isShiftSafe(world, footprint, dx, dz) {
 	const sourceKeys = new Set(footprint.cells.map(c => c.key));
 	const cells = world.board?.cells || {};
+	const pid = footprint.playerId != null ? String(footprint.playerId) : null;
+	if (pid !== null) {
+		for (const { contents } of footprint.cells) {
+			if (!Array.isArray(contents)) continue;
+			if (contents.some(item => item && item.player != null && String(item.player) !== pid)) {
+				return false;
+			}
+		}
+	}
 	for (const { x, z } of footprint.cells) {
 		const newKey = `${x + dx},${z + dz}`;
 		if (sourceKeys.has(newKey)) continue;
