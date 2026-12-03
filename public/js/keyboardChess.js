@@ -171,6 +171,8 @@ function highlightKeyboardCursor(target) {
 	// emissive on the one that matches the cursor. Reset the rest.
 	for (const child of window.moveHighlightsGroup.children) {
 		if (!child || !child.userData) continue;
+		// (a longship's deck-square marker is not a target)
+		if (child.userData.deckSquare) continue;
 		const isCursor = !target.lane && Number(child.userData.x) === Number(target.x)
 			&& Number(child.userData.z) === Number(target.z);
 		if (child.material) {

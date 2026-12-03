@@ -19,6 +19,7 @@ import { placeLabel } from '../placeNames.js';
 import { markThreat } from '../threatBeacon.js';
 import * as NetworkManager from '../utils/networkManager.js';
 import { showToastMessage } from '../showToastMessage.js';
+import { isTouchPrimary } from '../utils/inputMode.js';
 import {
 	clearChessSelection, findChessPieceMeshAt, clearInFlightMove,
 	removeChessMeshesAtCell, disposeChessPieceMesh,
@@ -330,7 +331,7 @@ function handleChessMoveBroadcast(payload) {
 			// and in the shared world say it's the player's turn to
 			// answer (server/world/captureShield.js).
 			markThreat(payload?.movedPiece?.id);
-			const answer = gameState.activeBattle ? '' : ' Your move: they must wait for your answer.';
+			const answer = gameState.activeBattle ? '' : ` ${answerHint(gameState)}`;
 			showToastMessage(
 				`Your ${capturedType}${atSuffix} was captured!${answer}`,
 				{ variant: 'alert', duration: 5000 },
@@ -1267,4 +1268,17 @@ export function setupNetworkEvents(hooks = {}) {
 			// `activity_log_snapshot` broadcast on initial join.
 		}
 	});
+}
+
+/**
+ * After a capture of yours in the world: whose move it is, and how to
+ * make it. During your tetris turn a tap on a piece does nothing until
+ * you skip to the chess move (seen in a staged raid, 2026-12-03).
+ */
+export function answerHint(gameState, touch = isTouchPrimary()) {
+	const base = 'Your move: they must wait for your answer.';
+	if (gameState?.turnPhase !== 'tetris') return base;
+	return touch
+		? `${base} Tap "Skip to chess move" to answer now.`
+		: `${base} Press C to answer now.`;
 }

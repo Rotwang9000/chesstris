@@ -9,6 +9,7 @@
 
 import { isMuted, toggleMuted, initSoundManager } from './soundManager.js';
 import { startPhoneHudLayout } from '../phoneHudLayout.js';
+import { startIdleHudFade } from '../idleHudFade.js';
 
 const BUTTON_ID = 'audio-mute-toggle';
 
@@ -63,4 +64,6 @@ export function mountMuteButton() {
 	document.body.appendChild(btn);
 	// (a phone upright: it and the activity button join the top HUD)
 	startPhoneHudLayout();
+	// (touch screens: the round buttons fade back when nobody uses them)
+	startIdleHudFade();
 }

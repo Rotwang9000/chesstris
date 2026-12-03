@@ -162,6 +162,23 @@ describe('checkService', () => {
 		expect(world.attacker.checkAttempts).toEqual({ def: 1 });
 	});
 
+	test('a sheltered attacker who checks a king gives the shelter up', () => {
+		// (review 2026-12-03: a sheltered player could check, and the
+		// defender couldn't take the checking piece)
+		world.players.atk.shelteredUntil = Date.now() + 60000;
+		openCheck();
+		expect(world.players.atk.shelteredUntil).toBe(0);
+	});
+
+	test('the threat is judged as an attack, not by the capture rules of the moment', () => {
+		// (a pending right of reply must not dissolve a check)
+		openCheck();
+		service.expireCheck('w1', 'def');
+		const calls = gameManager.chessManager.isValidChessMove.mock.calls;
+		expect(calls.length).toBeGreaterThan(0);
+		for (const c of calls) expect(c[4]).toEqual({ threatOnly: true });
+	});
+
 	test('only one outstanding check per defender', () => {
 		openCheck();
 		const second = service.startCheck({

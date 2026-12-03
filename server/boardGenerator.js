@@ -13,6 +13,26 @@
  */
 
 const { isBattleRegionCell } = require('./battle/geometry');
+const shipRules = require('./battle/shipRules');
+
+/**
+ * How far (Chebyshev squares, from the new home rectangle) a new kingdom
+ * is kept from an active raid: a piece ashore on a raid (`piece.raid`,
+ * worldShips.afterWorldMove) or a passenger aboard a world longship.
+ *
+ * Seen on 2026-11-26: a kingdom founded ~30 squares from a bot's raiding
+ * knight lost its first piece 23 s later. A newcomer is sheltered for
+ * 90 s (world/captureShield.js); at the fastest bot pace (a move every
+ * 5 s) a knight on foot covers 2 squares a move, about 36 in that time,
+ * so 40 keeps a raider ashore from even reaching the new kingdom before
+ * its shelter ends, and is well clear of that 30. It is also the outer
+ * edge of the cluster search (radius 32, ±25%), so a raider at one
+ * kingdom still leaves room on the far side of the cluster. Ships are
+ * faster (8 squares a leg); timing them is the raid planner's job
+ * (ai/worldShipPlanner.js skips kingdoms still sheltered on arrival),
+ * this only keeps newcomers out of the middle of a raid.
+ */
+const RAIDER_CLEARANCE = 40;
 
 /**
  * Calculate home zone position with controlled pawn clashing.
@@ -50,6 +70,19 @@ function calculateHomePosition(playerIndex, gameState, homeZoneWidth, homeZoneHe
 	// existing ones, rather than always offsetting from the origin.
 	const anchors = buildAnchors(existingHomeZones);
 
+	// Active raiders to keep clear of (see RAIDER_CLEARANCE). A position
+	// that passes everything else but is too close is remembered (the
+	// one furthest from any raider) and used only if nothing clear fits.
+	const threats = activeRaidThreats(gameState);
+	const close = { pos: null, d: -1 };
+	const clearOfRaiders = (x, z, orientation, remember = true) => {
+		if (threats.length === 0) return true;
+		const d = raiderDistance(threats, x, z, orientation, homeZoneWidth, homeZoneHeight);
+		if (d >= RAIDER_CLEARANCE) return true;
+		if (remember && d > close.d) { close.pos = { x, z, orientation }; close.d = d; }
+		return false;
+	};
+
 	const radii = [10, 14, 18, 24, 32];
 
 	for (const anchor of anchors) {
@@ -68,7 +101,8 @@ function calculateHomePosition(playerIndex, gameState, homeZoneWidth, homeZoneHe
 					continue;
 				}
 				// Prefer (but don't require) positions that enable pawn clashes at 7.
-				if (hasPartialPawnClash(x, z, orientation, homeZoneWidth, homeZoneHeight, pawnPaths, 7)) {
+				if (hasPartialPawnClash(x, z, orientation, homeZoneWidth, homeZoneHeight, pawnPaths, 7)
+					&& clearOfRaiders(x, z, orientation)) {
 					return { x, z, orientation };
 				}
 			}
@@ -84,14 +118,65 @@ function calculateHomePosition(playerIndex, gameState, homeZoneWidth, homeZoneHe
 
 				if (hasAdequateSpace(x, z, orientation, homeZoneWidth, homeZoneHeight, existingHomeZones)
 					&& isValidHomePosition(x, z, orientation, homeZoneWidth, homeZoneHeight, pawnPaths, 8)
-					&& !overlapsExistingTerritory(gameState, x, z, orientation, homeZoneWidth, homeZoneHeight)) {
+					&& !overlapsExistingTerritory(gameState, x, z, orientation, homeZoneWidth, homeZoneHeight)
+					&& clearOfRaiders(x, z, orientation)) {
 					return { x, z, orientation };
 				}
 			}
 		}
 	}
 
-	return calculateFallbackPosition(existingHomeZones, homeZoneWidth, homeZoneHeight);
+	return calculateFallbackPosition(existingHomeZones, homeZoneWidth, homeZoneHeight,
+		threats.length > 0 ? { clearOfRaiders, close } : null);
+}
+
+/**
+ * Where raids are under way: every piece ashore on a raid
+ * (`piece.raid`, its clock not yet run out) and every piece aboard a
+ * world longship, of a live world kingdom. Everyone's counts: the
+ * newcomer owns nothing yet.
+ *
+ * @param {Object} gameState
+ * @param {number} [now]
+ * @returns {Array<{x:number, z:number}>}
+ */
+function activeRaidThreats(gameState, now = Date.now()) {
+	const out = [];
+	const pieces = (gameState && gameState.chessPieces) || [];
+	if (!Array.isArray(pieces) || pieces.length === 0) return out;
+	const cells = (gameState.board && gameState.board.cells) || {};
+	const players = gameState.players || {};
+	for (const p of pieces) {
+		if (!p || !p.position || !Number.isFinite(p.position.x) || !Number.isFinite(p.position.z)) continue;
+		const { x, z } = p.position;
+		if (isBattleRegionCell(x, z)) continue;
+		const owner = players[p.player];
+		if (owner && (owner.eliminated || owner.battleId)) continue;
+		const raiding = !!p.raid && !(Number(p.raid.deadline) <= now);
+		const aboard = !raiding && shipRules.mayBoard(p.type)
+			&& Array.isArray(cells[`${x},${z}`]) && cells[`${x},${z}`].some(shipRules.isWorldShipItem);
+		if (raiding || aboard) out.push({ x, z });
+	}
+	return out;
+}
+
+/**
+ * Chebyshev distance from the nearest threat to the home rectangle a
+ * candidate (x, z, orientation) would occupy (vertical zones are
+ * `height` wide and `width` deep, as findHomeZonePosition lays them out).
+ */
+function raiderDistance(threats, x, z, orientation, width, height) {
+	const vertical = orientation === 1 || orientation === 3;
+	const maxX = x + (vertical ? height : width) - 1;
+	const maxZ = z + (vertical ? width : height) - 1;
+	let best = Infinity;
+	for (const t of threats) {
+		const dx = Math.max(x - t.x, 0, t.x - maxX);
+		const dz = Math.max(z - t.z, 0, t.z - maxZ);
+		const d = Math.max(dx, dz);
+		if (d < best) best = d;
+	}
+	return best;
 }
 
 /**
@@ -540,9 +625,14 @@ function hasPartialPawnClash(x, z, orientation, width, height, pawnPaths, clashD
  * @param {Array} existingHomeZones - Array of existing home zones
  * @param {number} homeZoneWidth - Home zone width
  * @param {number} homeZoneHeight - Home zone height
+ * @param {{clearOfRaiders:Function, close:{pos:Object|null, d:number}}|null} [raiders]
+ *   When raids are under way: positions too near one are passed over,
+ *   and if nothing clear is found the one furthest from any raider is
+ *   used — from the cluster search (`close`, fully checked) if it found
+ *   any, else from this spiral.
  * @returns {Object} Fallback position
  */
-function calculateFallbackPosition(existingHomeZones, homeZoneWidth, homeZoneHeight) {
+function calculateFallbackPosition(existingHomeZones, homeZoneWidth, homeZoneHeight, raiders = null) {
 	if (existingHomeZones.length === 0) {
 		return makeFirstPlayerHomePosition();
 	}
@@ -564,6 +654,9 @@ function calculateFallbackPosition(existingHomeZones, homeZoneWidth, homeZoneHei
 	const baseDistances = [16, 22, 28, 36, 46];
 	const usedOrientations = existingHomeZones.map(zone => zone.orientation);
 	const unusedOrientations = [0, 1, 2, 3].filter(o => !usedOrientations.includes(o));
+	// A too-near spot from the cluster search passed more checks than
+	// this spiral makes, so spiral spots only stand in when it had none.
+	const rememberNear = !!raiders && !raiders.close.pos;
 	const orientationsToTry = unusedOrientations.length > 0
 		? unusedOrientations.sort(() => Math.random() - 0.5)
 		: [0, 1, 2, 3].sort(() => Math.random() - 0.5);
@@ -599,12 +692,16 @@ function calculateFallbackPosition(existingHomeZones, homeZoneWidth, homeZoneHei
 					const d2 = dx * dx + dz * dz;
 					if (d2 < nearestSquared) nearestSquared = d2;
 				}
-				if (nearestSquared >= minSquared && nearestSquared <= maxFromNearest) {
+				if (nearestSquared >= minSquared && nearestSquared <= maxFromNearest
+					&& (!raiders || raiders.clearOfRaiders(adjustedX, adjustedZ, orientation, rememberNear))) {
 					return { x: adjustedX, z: adjustedZ, orientation };
 				}
 			}
 		}
 	}
+
+	// Raids everywhere near the cluster: the spot furthest from them.
+	if (raiders && raiders.close.pos) return raiders.close.pos;
 
 	// Absolute last resort — still near the cluster, just at a random angle.
 	const orientation = Math.floor(Math.random() * 4);
@@ -894,6 +991,9 @@ function addChessPiece(gameState, pieceType, x, z, playerId, orientation) {
 // Export functions for use in server
 module.exports = {
 	calculateHomePosition,
+	activeRaidThreats,
+	raiderDistance,
+	RAIDER_CLEARANCE,
 	generateHomeZones,
 	createInitialChessPieces
 }; 

@@ -1,6 +1,7 @@
 /**
  * Dialog shown when a returning player's kingdom was stowed after long idle.
  */
+import { announceShelter } from './shelterNotice.js';
 import * as NetworkManager from './utils/networkManager.js';
 import { showToastMessage } from './showToastMessage.js';
 
@@ -63,6 +64,7 @@ export function showKingdomRestoreDialog(summary, options = {}) {
 			} else {
 				showToastMessage('Fresh kingdom spawned');
 			}
+			announceShelter(response.shelteredMs);
 			if (typeof options.onComplete === 'function') options.onComplete(response);
 		} catch (err) {
 			relocateBtn.disabled = false;

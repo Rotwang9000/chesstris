@@ -588,7 +588,7 @@ export default class NetworkManager {
 				this.state.socket.emit('join_game', { gameId: gameIdArg, playerName: joinName }, (response) => {
 					console.log('NetworkManager: Join specific game response:', gameIdArg, response);
 					if (response.error) {
-						onJoinError(response.error);
+						onJoinError(joinRefusal(response));
 					} else {
 						onJoinSuccess(response);
 					}
@@ -598,7 +598,7 @@ export default class NetworkManager {
 				this.state.socket.emit('join_game', { playerName: joinName }, (response) => {
 					console.log('NetworkManager: Join any available game response:', response);
 					if (response.error) {
-						onJoinError(response.error);
+						onJoinError(joinRefusal(response));
 					} else {
 						onJoinSuccess(response);
 					}
@@ -1290,3 +1290,19 @@ export default class NetworkManager {
 		return false;
 	}
 } 
+
+/**
+ * A refused join_game as an Error the page can show: the server's own
+ * words when it sent them (e.g. "Your kingdom has fallen. Refresh the
+ * page to start a new one."), with the reason as `code`. A bare code
+ * used to reach the player as "Failed to enter world: Unknown error".
+ */
+export function joinRefusal(response) {
+	const code = (response && (response.reason || response.error)) || 'join_failed';
+	const text = response && typeof response.message === 'string' && response.message
+		? response.message
+		: (typeof response?.error === 'string' ? response.error : 'join_failed');
+	const err = new Error(text);
+	err.code = code;
+	return err;
+}

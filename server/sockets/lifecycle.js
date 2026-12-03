@@ -221,6 +221,7 @@ function registerLifecycleHandlers(socket, ctx) {
 					relocateFallback: !!result.relocateFallback,
 					relocated: result.relocated || null,
 					homeZone: result.homeZone || null,
+					shelteredMs: Number(result.shelteredMs) || 0,
 					gameState: broadcaster.buildGameStatePayload(),
 				});
 			}

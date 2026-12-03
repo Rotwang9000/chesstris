@@ -1885,7 +1885,9 @@
 		/* (touch screens: the button strip is up there, under the title;
 		   the tab goes under it. A phone held upright: under its round
 		   buttons, further down this sheet.) */
-		@media (pointer: coarse) { #player-bar-tab { top: 116px !important; } }
+		/* (the strip wraps to two rows on a 768px tablet: down to 122px,
+		   where the tab at 116px sat on the Paintings button) */
+		@media (pointer: coarse) { #player-bar-tab { top: 130px !important; } }
 		#activity-log-panel {
 			overflow: hidden;
 			border: 1px solid var(--tx-trim) !important;
@@ -2126,20 +2128,35 @@
 		}
 		/* A phone on its side: the sea banner goes up top-centre between
 		   the title and Next piece (at its usual place it covered the
-		   button strip), and the round buttons drop to the bottom-right
-		   corner, clear of the touch pad and the turn buttons. */
+		   button strip). The round buttons, the ☰ menu and the piece card
+		   take the same places as on a phone upright (below): the HUD
+		   audit (Dec 2026) found the round buttons' old column in the
+		   bottom-right corner under the turn buttons (Skip, Detonate), and
+		   the piece card under them too. */
 		@media (pointer: coarse) and (orientation: landscape) and (max-height: 500px) {
 			#tetches-sea-hud { top: 8px !important; font-size: 12px !important; max-width: calc(100vw - 480px) !important; }
-			#audio-mute-toggle { bottom: calc(68px + env(safe-area-inset-bottom, 0px)) !important; }
-			#activity-log-toggle { bottom: calc(16px + env(safe-area-inset-bottom, 0px)) !important; }
-			#view-stick-toggle { bottom: calc(120px + env(safe-area-inset-bottom, 0px)) !important; }
+			/* The world announcements under the turn buttons: only the
+			   newest (it is added last, and ran off the bottom first). */
+			#announce-feed .tx-feed-item:not(:last-child) { display: none; }
+			/* The view joystick, when on, goes bottom-left: in its corner
+			   it sat under Detonate in the Next piece column. */
+			#view-stick { left: 10px; right: auto; bottom: 10px; }
+			#view-stick .view-stick-base { width: 78px; height: 78px; }
+			#view-stick .view-stick-knob { width: 32px; height: 32px; margin: -16px 0 0 -16px; }
+			body:has(#view-stick) .advertise-link { visibility: hidden; }
 		}
-		/* A phone upright: the round buttons join the top HUD, a pair
-		   just under the button strip (they sat on the player's own board,
-		   then floated mid-left over the sea where toasts and tips met
-		   them). phoneHudLayout.js measures the strip and sets the
+		/* Toasts keep to the middle, clear of the Next piece column on the
+		   right (a wide one placed up top covered the Longship card on a
+		   tablet and a phone on its side) and of the left column. */
+		@media (min-width: 601px) {
+			#toast-container { max-width: min(620px, calc(100vw - 340px)) !important; }
+		}
+		/* A phone upright (or on its side, from Dec 2026): the round
+		   buttons join the top HUD, a pair just under the button strip
+		   (they sat on the player's own board, then floated mid-left over
+		   the sea where toasts and tips met them). phoneHudLayout.js measures the strip and sets the
 		   variables; the fallbacks are the standard strip's height. */
-		@media (pointer: coarse) and (orientation: portrait) and (max-width: 600px) {
+		@media (pointer: coarse) and (orientation: portrait) and (max-width: 600px), (pointer: coarse) and (orientation: landscape) and (max-height: 500px) {
 			#hud-menu-toggle, #audio-mute-toggle, #activity-log-toggle { right: auto !important; bottom: auto !important; top: var(--tx-phone-round-top, 52px) !important; }
 			#hud-menu-toggle { display: flex; position: fixed; left: 10px; z-index: 11600; }
 			#audio-mute-toggle { left: 62px !important; }
@@ -2165,6 +2182,10 @@
 				background: var(--tx-hud-bg);
 				box-shadow: var(--tx-shadow-sm), var(--tx-inner);
 				z-index: 11650 !important;
+				/* (a phone on its side is 360-430px tall: six choices ran
+				   off the bottom) */
+				max-height: calc(100dvh - var(--tx-phone-round-top, 52px) - 60px);
+				overflow-y: auto;
 			}
 			html[data-hud-menu="open"] .debug-indicator button {
 				min-height: 44px;
@@ -2172,6 +2193,10 @@
 				font-size: 15px !important;
 				text-align: left;
 			}
+			/* (full-size here: the strip's reach-past hit areas only made
+			   the menu scroll) */
+			html[data-hud-menu="open"] :is(.debug-indicator button, #session-warning)::after { content: none; }
+			html[data-hud-menu="open"] #session-warning { box-sizing: border-box; min-height: 44px; padding: 12px 14px !important; }
 			html[data-hud-menu="open"] #hud-menu-toggle { background: var(--tx-gold); color: var(--tx-hud-bg); border-color: var(--tx-gold-hi); }
 			/* The piece card leaves the play for the top-left corner, over
 			   the title and round buttons, beside Next piece and its
@@ -2202,6 +2227,15 @@
 			   (it stood at half height, over the player's own pieces). The
 			   sea banner moves over to clear it. */
 			#player-bar-tab { top: var(--tx-phone-sea-top, 104px) !important; transform: none !important; }
+		}
+		/* (on its side, the card is a card, not a band across the top; and
+		   the menu's six choices fit the short screen at 40px each) */
+		@media (pointer: coarse) and (orientation: landscape) and (max-height: 500px) {
+			#selected-piece-card { width: min(300px, calc(100vw - 340px)) !important; }
+			html[data-hud-menu="open"] .debug-indicator { gap: 4px; }
+			html[data-hud-menu="open"] :is(.debug-indicator button, #session-warning) { min-height: 40px; padding-top: 6px !important; padding-bottom: 6px !important; }
+		}
+		@media (pointer: coarse) and (orientation: portrait) and (max-width: 600px) {
 			/* The sea banner leaves the centre, where the tetromino falls,
 			   for the left column under the round buttons. */
 			#tetches-sea-hud {
@@ -2221,6 +2255,44 @@
 		   the live 3D scene on a phone GPU). */
 		@media (pointer: coarse) {
 			.tx-scrim { -webkit-backdrop-filter: none; backdrop-filter: none; }
+		}
+		/* Touch screens: thumb-sized hit areas for the small controls (the
+		   HUD audit, Dec 2026, found them 14-30 px). Where the face can't
+		   grow without crowding, its hit area reaches past it (painted
+		   under its neighbours, as the strip's buttons do). */
+		@media (pointer: coarse) {
+			/* The Next piece tools: the 🕹️ one goes (the round view-stick
+			   button beside the title does the same), the rest grow. */
+			#next-tetromino-display .tx-hud-tool[aria-label="View joystick"] { display: none; }
+			#next-tetromino-display .tx-hud-tools { gap: 3px; }
+			#next-tetromino-display .tx-hud-tool { position: relative; width: 38px; height: 30px; line-height: 30px; font-size: 14px; }
+			#next-tetromino-display .tx-hud-tool::after { content: ''; position: absolute; z-index: -1; inset: -7px -2px; }
+			/* The PLAYERS edge tab: 30 px wide on screen, 44 to a thumb. */
+			#player-bar-tab::after { content: ''; position: absolute; top: 0; bottom: 0; left: 0; right: -14px; }
+			/* "Copy your Player Code", "Advertise Here", the welcome card's
+			   "log in": one line of small text each. */
+			#session-warning, .advertise-link, #welcome-login-link { position: relative; }
+			#session-warning::after, .advertise-link::after { content: ''; position: absolute; z-index: -1; inset: -10px -2px; }
+			#welcome-login-link { display: inline-block; padding: 13px 6px; margin: -13px -6px; }
+		}
+		/* A phone with a piece selected: the card covers the title and the
+		   round buttons, and the last one peeked out past its edge (a tap
+		   there switched the view stick, not the card), the gold title
+		   ghosting through. They wait under it. */
+		@media (pointer: coarse) and (orientation: portrait) and (max-width: 600px), (pointer: coarse) and (orientation: landscape) and (max-height: 500px) {
+			body:has(#selected-piece-card[style*="display: block"]) :is(.game-title, #hud-menu-toggle, #audio-mute-toggle, #activity-log-toggle, #view-stick-toggle) { visibility: hidden; }
+		}
+		/* Touch screens, nobody touching for a few seconds (idleHudFade.js):
+		   the controls not in use step back. Opacity only: each keeps its
+		   place and hit area, and the tap that wakes them is the tap that
+		   presses them. Slow out, straight back. */
+		html[data-hud-idle="1"] :is(#hud-menu-toggle, #audio-mute-toggle, #activity-log-toggle, #view-stick-toggle, #player-bar-tab) {
+			opacity: 0.35;
+			transition: opacity 900ms ease;
+		}
+		html[data-hud-idle="1"] #next-tetromino-display .tx-hud-tools { opacity: 0.4; transition: opacity 900ms ease; }
+		@media (prefers-reduced-motion: reduce) {
+			html[data-hud-idle="1"] :is(#hud-menu-toggle, #audio-mute-toggle, #activity-log-toggle, #view-stick-toggle, #player-bar-tab, #next-tetromino-display .tx-hud-tools) { transition: none !important; }
 		}
 		@media (prefers-reduced-motion: reduce) {
 			.tx-scrim, .tx-dialog, .tutorial-btn.primary, .tx-howto, .tx-flash, .tx-searching, html #paintings-setting-menu { animation: none !important; }
@@ -2404,6 +2476,11 @@
 			top: 0.1em;
 			font-size: 1.12em;
 			transform-origin: 0 60%;
+		}
+		/* (a 360px phone: at full size it ran 19px under the NEXT PIECE
+		   panel, which starts at 210px there) */
+		@media (max-width: 379px) {
+			html[data-edition="viking"] .game-title::after { font-size: 0.8em; top: 0.22em; }
 		}
 		/* Welcome hero picture. The wrapper is sized the way the picture
 		   is (640x427, at most 32vh tall) so the stamp can scale with it. */

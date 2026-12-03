@@ -39,6 +39,26 @@ describe('persistence keeps per-player state', () => {
 		expect(back.paused).toBeFalsy();
 	});
 
+	test('shelter and right of reply survive a restart (world/captureShield.js)', () => {
+		const captureShield = require('../../server/world/captureShield');
+		World.resetWorld();
+		const now = Date.now();
+		World.upsertPlayer('newcomer', { name: 'Newcomer' });
+		World.upsertPlayer('raider', { name: 'Raider' });
+		World.upsertPlayer('victim', { name: 'Victim' });
+		captureShield.shelter(World.getWorld(), 'newcomer', captureShield.SHIELD.NEW_KINGDOM_MS, now);
+		captureShield.noteCapture(World.getWorld(), 'raider', 'victim', now);
+
+		const snapshot = JSON.parse(JSON.stringify(buildSnapshot()));
+		World.resetWorld();
+		World.restoreWorldFromSnapshot(snapshot.world);
+
+		const world = World.getWorld();
+		expect(captureShield.shieldVeto(world, 'raider', 'newcomer', now + 1000)).toMatchObject({ reason: 'sheltered' });
+		expect(captureShield.shieldVeto(world, 'raider', 'victim', now + 1000)).toMatchObject({ reason: 'reply_turn' });
+		expect(captureShield.shieldVeto(world, 'raider', 'victim', now + captureShield.SHIELD.REPLY_MS)).toBeNull();
+	});
+
 	test('a player who never lost a life keeps the default', () => {
 		World.resetWorld();
 		World.upsertPlayer('bob', { name: 'Bob' });

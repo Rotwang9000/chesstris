@@ -105,16 +105,26 @@ function localPlayerIds(gameState) {
 	return [gameState?.localPlayerId, gameState?.myPlayerId].filter(Boolean).map(String);
 }
 
-function seatColour(gameState, item) {
+/** '#a1b2c3', 'a1b2c3' or a number, as a hex number; else null. */
+function colourHex(value) {
+	if (typeof value === 'number' && Number.isFinite(value)) return value;
+	if (typeof value !== 'string') return null;
+	const hex = parseInt(value.replace('#', ''), 16);
+	return Number.isFinite(hex) ? hex : null;
+}
+
+export function seatColour(gameState, item) {
 	let c = null;
 	// A battle seat's own army colour first, as its pieces wear it: the
 	// retro palette's colour for "anyone else" is orange, so every rival
 	// ship sailed orange whatever its team (Bot 3's blue army included).
+	// In the shared world too: pieces wear their ruler's own colour
+	// (updateChessPieces getChessPieceColor reads piece.color), so a sail
+	// in the hashed palette colour didn't match the army riding it (a
+	// pink knight on a green-sailed ship, seen 2026-12-03).
 	const rec = gameState?.players?.[item.player];
-	if (rec && rec.battleId && typeof rec.color === 'string') {
-		const hex = parseInt(rec.color.replace('#', ''), 16);
-		if (Number.isFinite(hex)) return hex;
-	}
+	const own = rec ? colourHex(rec.color) : null;
+	if (own !== null) return own;
 	try { c = getPlayerColor(item.player, gameState, 'chess'); } catch (_e) { c = null; }
 	if (!Number.isFinite(c) && typeof item.color === 'string') c = parseInt(item.color.replace('#', ''), 16);
 	return Number.isFinite(c) ? c : 0xb3261e;
@@ -1096,6 +1106,53 @@ const matteCache = new Map();
 const SKIP_MATTE = /highlight|indicator|hitbox|vk-outline/i;
 let outlineMat = null;
 
+/*
+ * Reported 2026-11-26: an enemy knight raided from its longship and the
+ * player thought its square was empty. A piece aboard is small, stands
+ * low in the hull, and from many angles the sail or the strakes hide it.
+ * So a rider also wears a "ghost": a flat owner-coloured copy of each
+ * of its meshes that is drawn only where something stands in front of
+ * the piece (depth test GREATER, no depth write). Where the piece can be
+ * seen it changes nothing; where the sail, the hull or an island hides
+ * it, its shape shows through in its army's colour: who is aboard and
+ * what it is, at a glance. The ghost shares the piece's geometry and one
+ * material per colour, casts no shadow and never takes a tap.
+ */
+export const RIDER_GHOST_OPACITY = 0.55;
+const ghostMats = new Map();         // colour -> MeshBasicMaterial
+const ghostSpriteMats = new Map();   // letter material uuid -> SpriteMaterial
+
+/** The ghost's colour for an army: its own, a dark one lifted so it shows on the sea. */
+export function riderGhostColour(hex) {
+	return haloColour(Number.isFinite(hex) ? hex : 0xb3261e);
+}
+
+function ghostMatOf(THREE, hex) {
+	let m = ghostMats.get(hex);
+	if (!m) {
+		m = new THREE.MeshBasicMaterial({
+			color: hex, transparent: true, opacity: RIDER_GHOST_OPACITY,
+			depthTest: true, depthWrite: false, depthFunc: THREE.GreaterDepth,
+		});
+		m.userData = { vkRiderGhost: true };
+		ghostMats.set(hex, m);
+	}
+	return m;
+}
+
+/**
+ * The colour the piece itself wears (the reconciler's userData.color),
+ * else its army's seat colour. (Not the ship's: a piece can ride a ship
+ * whose sail is another colour, and its ghost must match the piece.)
+ */
+function riderColourOf(gameState, root) {
+	const ud = (root && root.userData) || {};
+	let hex = ud.color;
+	if (typeof hex === 'string') hex = parseInt(hex.replace('#', ''), 16);
+	if (!Number.isFinite(hex)) hex = seatColour(gameState, { player: ud.player });
+	return riderGhostColour(hex);
+}
+
 function matteOf(mat) {
 	if (!mat || !mat.isMaterial) return mat;
 	let m = matteCache.get(mat.uuid);
@@ -1117,13 +1174,45 @@ function matteOf(mat) {
 	return m;
 }
 
-function matteRider(root) {
+/** A retro letter's ghost: the same letter, seen through what hides it (one material per letter). */
+function ghostSpriteMatOf(THREE, mat) {
+	let m = ghostSpriteMats.get(mat.uuid);
+	if (!m) {
+		m = new THREE.SpriteMaterial({
+			map: mat.map, color: mat.color ? mat.color.getHex() : 0xffffff,
+			transparent: true, opacity: RIDER_GHOST_OPACITY,
+			depthTest: true, depthWrite: false, depthFunc: THREE.GreaterDepth,
+		});
+		m.userData = { vkRiderGhost: true };
+		ghostSpriteMats.set(mat.uuid, m);
+	}
+	return m;
+}
+
+function matteRider(root, gameState) {
 	const THREE = state.THREE;
 	const parts = [];
+	const letters = [];
 	root.traverse((o) => {
+		if (o.isSprite && o.material && o.material.map && o.visible !== false && !SKIP_MATTE.test(o.name || '')
+			&& !(o.userData && (o.userData.vkGhosted || o.userData.vkRiderGhost))) letters.push(o);
 		if (!o.isMesh || !o.material || o.visible === false || SKIP_MATTE.test(o.name || '') || (o.userData && o.userData.vkOrigMat)) return;
 		parts.push(o);
 	});
+	// (the retro pieces are a letter sprite on a disc: the letter is what
+	// says which piece it is, so it gets a ghost of its own)
+	if (THREE) {
+		for (const s of letters) {
+			const g = new THREE.Sprite(ghostSpriteMatOf(THREE, s.material));
+			g.name = 'vk-outline-ghost';
+			g.renderOrder = 3;
+			g.raycast = () => {};
+			g.userData = { vkOutline: true, vkRiderGhost: true };
+			s.userData.vkGhosted = true;
+			s.add(g);
+		}
+	}
+	const ghost = parts.length && THREE ? ghostMatOf(THREE, riderColourOf(gameState, root)) : null;
 	for (const o of parts) {
 		o.userData.vkOrigMat = o.material;
 		o.material = Array.isArray(o.material) ? o.material.map(matteOf) : matteOf(o.material);
@@ -1137,6 +1226,18 @@ function matteRider(root) {
 			shell.raycast = () => {};
 			shell.userData = { vkOutline: true };
 			o.add(shell);
+			// …and its ghost, seen through whatever hides it (above).
+			// Named and flagged like the rim, so what leaves the rim
+			// alone (finishes, matte, the reconciler) leaves it alone
+			// too, and stepping ashore takes both off.
+			const g = new THREE.Mesh(o.geometry, ghost);
+			g.name = 'vk-outline-ghost';
+			g.renderOrder = 3;
+			g.castShadow = false;
+			g.receiveShadow = false;
+			g.raycast = () => {};
+			g.userData = { vkOutline: true, vkRiderGhost: true };
+			o.add(g);
 		}
 	}
 }
@@ -1150,6 +1251,7 @@ function unmatteRider(root) {
 			o.material = o.userData.vkOrigMat;
 			delete o.userData.vkOrigMat;
 		}
+		if (o.userData && o.userData.vkGhosted) delete o.userData.vkGhosted;
 		if (o.userData && o.userData.vkOutline) shells.push(o);
 	});
 	for (const sh of shells) if (sh.parent) sh.parent.remove(sh);
@@ -1751,7 +1853,7 @@ export function animateShips(scene, gameState, dtMs = 16) {
 		_v.x = 0; _v.y = fit.deckHeight; _v.z = (fit.passengerZ - CENTRE_MODEL_Z) * SHIP_SCALE;
 		const v = new THREE.Vector3(_v.x, _v.y, _v.z).applyMatrix4(e.float.matrixWorld);
 		e.deck.x = v.x; e.deck.y = v.y; e.deck.z = v.z;
-		carryPassengers(e, sinkK, dt, idsBySquare);
+		carryPassengers(e, sinkK, dt, idsBySquare, gameState);
 		if (e.parts.style === 'retro') seeThroughSail(e, dt);
 
 		if (e.sink && sinkK >= 1 && (e.gone || t - e.sink.start > SINK_MS + 4000)) {
@@ -1767,7 +1869,7 @@ export function animateShips(scene, gameState, dtMs = 16) {
 	}
 }
 
-function carryPassengers(e, sinkK, dt, idsBySquare) {
+function carryPassengers(e, sinkK, dt, idsBySquare, gameState) {
 	if (e.sink && e.gone && sinkK > 0) {
 		// The board has already dropped the passenger; nothing to carry.
 		releaseMovedPassengers(e);
@@ -1809,7 +1911,7 @@ function carryPassengers(e, sinkK, dt, idsBySquare) {
 			m.userData.renderScale = s;
 			m.userData.aboard = true;
 		}
-		matteRider(m);
+		matteRider(m, gameState);
 		m.userData.onShip = e.shipId;
 	}
 	// Anyone who has stepped ashore gets their own finish back.
@@ -1872,6 +1974,10 @@ function drownWithShip(e, { passengerId, boardDropped = false } = {}) {
 			const h = copy.getObjectByName(name);
 			if (h && h.parent) h.parent.remove(h);
 		}
+		// (a drowning piece goes under: no ghost of it showing through the sea)
+		const ghosts = [];
+		copy.traverse((o) => { if (o.userData && o.userData.vkRiderGhost) ghosts.push(o); });
+		for (const g of ghosts) if (g.parent) g.parent.remove(g);
 		copy.traverse((o) => { o.userData = {}; });
 		copy.userData = { type: 'drownedPassenger' };
 		copy.matrixAutoUpdate = true;

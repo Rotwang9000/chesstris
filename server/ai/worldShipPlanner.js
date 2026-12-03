@@ -18,8 +18,11 @@
  *              square in reach lets it land with a capture worth the
  *              risk, sail there; otherwise sail toward the nearest
  *              kingdom whose ruler is ONLINE (an away ruler can't be
- *              robbed: worldShips.awayRulerVeto). A target the ship
- *              can't get closer to is given up for a while.
+ *              robbed: worldShips.awayRulerVeto) and that will no longer
+ *              be shielded when the ship could get there (a new
+ *              kingdom's shelter, or the right of reply:
+ *              world/captureShield.js). A target the ship can't get
+ *              closer to is given up for a while.
  *   • home   — an empty ship (nobody to pick up), or a passenger with
  *              nowhere to raid: back alongside our own land.
  *
@@ -40,6 +43,8 @@
 const rules = require('../battle/shipRules');
 const planner = require('./shipPlanner');
 const worldShips = require('../world/worldShips');
+const captureShield = require('../world/captureShield');
+const { DIFFICULTY_SETTINGS } = require('../game/Constants');
 
 /** Chance per chess move that a bot puts a knight, rook or bishop aboard. */
 const WORLD_BOARDING_CHANCE = Object.freeze({ easy: 0.05, medium: 0.1, hard: 0.18 });
@@ -65,6 +70,14 @@ const TRAP_RISK_SIDES = 3;
 const LANDING_STICKINESS = 0.5;
 /** Pieces further than this (Chebyshev) can't touch a square this turn. */
 const THREAT_REACH = 14;
+/**
+ * The quickest a bot can sail one leg: one leg per chess move, and the
+ * fastest bot (Expert) moves every 5 s (rowing locks a ship for 3 s,
+ * so the move clock is the limit). Used for the EARLIEST a ship could
+ * reach a kingdom, so a shield is never assumed to outlast a voyage it
+ * doesn't.
+ */
+const FASTEST_LEG_MS = Math.max(rules.SHIP.ROW_LOCK_MS, DIFFICULTY_SETTINGS.HARD.minMoveInterval);
 /** Pieces a bot may send raiding (a queen stays home). */
 const RAIDER_TYPES = Object.freeze(['KNIGHT', 'ROOK', 'BISHOP']);
 /** A bot keeps at least this many knights/bishops/rooks/queens at home. */
@@ -161,6 +174,13 @@ function worldContext(world, playerId, { grid = null, now = Date.now(), isOnline
 	grid = grid || planner.waterGrid(worldShips.worldEnv(world, now));
 	const getCell = grid.getCell;
 	const enemyIds = activeEnemyIds(world, playerId, isOnline);
+	// Kingdoms this bot may not capture from right now (a new kingdom's
+	// shelter, or the right of reply), and until when at the latest.
+	const guarded = new Map();
+	for (const id of enemyIds) {
+		const veto = captureShield.shieldVeto(world, playerId, id, now);
+		if (veto) guarded.set(id, now + Math.max(0, Number(veto.waitMs) || 0));
+	}
 	const enemies = [];
 	const kings = new Map();
 	const raiders = [];
@@ -176,7 +196,8 @@ function worldContext(world, playerId, { grid = null, now = Date.now(), isOnline
 		}
 		if (!enemyIds.has(owner)) continue;
 		const aboard = planner.isAboard(getCell, p);
-		enemies.push({ id: p.id, type: p.type, player: owner, position: p.position, aboard });
+		// Guarded pieces can't be taken, but they can still strike.
+		enemies.push({ id: p.id, type: p.type, player: owner, position: p.position, aboard, guarded: guarded.has(owner) });
 		if (typeOf(p) === 'KING' && !kings.has(owner)) kings.set(owner, p.position);
 	}
 	const fleet = world.worldFleet || {};
@@ -190,20 +211,37 @@ function worldContext(world, playerId, { grid = null, now = Date.now(), isOnline
 		pieces: pieceIndex(world),
 		enemies,
 		kings,
+		guarded,
 		raiders,
 		home: mooring ? { x: mooring.x, z: mooring.z } : ownKing,
 	};
 }
 
 /**
+ * The soonest (ms from now) a ship `d` squares (Manhattan) from a king
+ * could have that kingdom in its passenger's reach: SAIL_MAX squares a
+ * leg, one leg per FASTEST_LEG_MS, the last THREAT_REACH squares free.
+ */
+function earliestArrivalMs(d) {
+	const legs = Math.ceil(Math.max(0, d - THREAT_REACH) / worldShips.WORLD_SHIP.SAIL_MAX);
+	return legs * FASTEST_LEG_MS;
+}
+
+/**
  * Online kingdoms worth sailing at, nearest king first, within
- * MAX_TARGET_DISTANCE of `from`.
+ * MAX_TARGET_DISTANCE of `from`. A kingdom still shielded when the
+ * ship could arrive (captureShield: a newcomer's shelter, the right of
+ * reply) is skipped; one whose shield will have lapsed by then is
+ * fair to set out for now.
  */
 function raidTargets(ctx, from) {
 	const out = [];
 	for (const [id, king] of ctx.kings) {
 		const d = manhattan(from, king);
-		if (d <= MAX_TARGET_DISTANCE) out.push({ id, king, d });
+		if (d > MAX_TARGET_DISTANCE) continue;
+		const until = ctx.guarded ? ctx.guarded.get(id) : undefined;
+		if (until != null && until > ctx.now + earliestArrivalMs(d)) continue;
+		out.push({ id, king, d });
 	}
 	out.sort((a, b) => a.d - b.d);
 	return out;
@@ -226,16 +264,18 @@ function isDefended(ctx, sq, except = null) {
 /**
  * What landing from a ship moored at `square` is worth to `passenger`:
  * the best capture it could make (never a king, never a piece aboard —
- * ship to ship is forbidden), less its own value when the victim's
- * square is defended, less its own value again when an enemy could
- * board the ship and take it before it lands. Above zero is worth it.
+ * ship to ship is forbidden — and never a piece of a kingdom the bot
+ * may not capture from right now: captureShield), less its own value
+ * when the victim's square is defended, less its own value again when
+ * an enemy could board the ship and take it before it lands. Above zero
+ * is worth it.
  */
 function landingValue(ctx, square, passenger) {
 	const type = typeOf(passenger);
 	const own = valueOf(passenger);
 	let best = -Infinity;
 	for (const e of ctx.enemies) {
-		if (e.aboard || typeOf(e) === 'KING' || chebyshev(e.position, square) > THREAT_REACH) continue;
+		if (e.aboard || e.guarded || typeOf(e) === 'KING' || chebyshev(e.position, square) > THREAT_REACH) continue;
 		const v = valueOf(e);
 		if (v <= best) continue;
 		if (!planner.reaches(type, square, e.position, ctx.getCell, ctx.pieces)) continue;
@@ -426,6 +466,7 @@ module.exports = {
 	WORLD_SAIL_CHANCE,
 	MAX_WORLD_VOYAGE_STATES,
 	MAX_TARGET_DISTANCE,
+	FASTEST_LEG_MS,
 	TARGET_GIVE_UP_MS,
 	RAID_RETURN_MS,
 	RAIDER_TYPES,
@@ -437,6 +478,7 @@ module.exports = {
 	shipsOf,
 	activeEnemyIds,
 	worldContext,
+	earliestArrivalMs,
 	raidTargets,
 	landingValue,
 	canStepAboard,

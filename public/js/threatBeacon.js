@@ -18,13 +18,15 @@
  * updateThreatBeacons(group, now) once a frame (gameLoop).
  */
 
-import { getTHREE } from './gameContext.js';
+import { getTHREE, getGameState } from './gameContext.js';
 import { showToastMessage } from './showToastMessage.js';
 
 export const THREAT_MS = 30000;
 
 /** pieceId → expiry (ms). */
 const threats = new Map();
+/** Pieces currently wearing a beacon (so an idle frame can skip the walk). */
+const wearing = new Set();
 /** Marked pieces already announced as gone aboard (pieceId → shipId). */
 const announcedAboard = new Map();
 let parts = null;
@@ -48,6 +50,7 @@ export function activeThreats(now = Date.now()) {
 export function clearThreats() {
 	threats.clear();
 	announcedAboard.clear();
+	wearing.clear();
 }
 
 /** What the viewer is told when the piece that took theirs goes aboard. */
@@ -56,8 +59,29 @@ export function aboardMessage(pieceType) {
 	return `Their ${name} has stepped back aboard its longship: look for the red beacon. You can still take it there.`;
 }
 
-function noteAboard(piece, id, toast) {
-	const shipId = piece.userData.onShip;
+/**
+ * The ship `pieceId` stands aboard, read from the board the server sent
+ * (a passenger's position is its ship's square), or null when ashore.
+ * Not from the mesh: the renderer's `userData.onShip` outlives a landing
+ * (seen 2026-12-03: a knight that had just raided ashore still carried
+ * it, so "stepped back aboard" was said at the capture, and the real
+ * return aboard, to the same ship, was never announced).
+ */
+function shipUnder(pieceId, gameState) {
+	const pieces = gameState && gameState.chessPieces;
+	const cells = gameState && gameState.board && gameState.board.cells;
+	if (!Array.isArray(pieces) || !cells) return null;
+	const record = pieces.find(p => p && String(p.id) === String(pieceId));
+	const pos = record && record.position;
+	if (!pos) return null;
+	const cell = cells[`${pos.x},${pos.z}`];
+	const items = Array.isArray(cell) ? cell : (cell ? [cell] : []);
+	const ship = items.find(i => i && typeof i === 'object' && i.type === 'ship');
+	return ship ? String(ship.shipId || `${pos.x},${pos.z}`) : null;
+}
+
+function noteAboard(piece, id, toast, gameState) {
+	const shipId = shipUnder(id, gameState);
 	if (!shipId) return;
 	if (announcedAboard.get(id) === shipId) return;
 	announcedAboard.set(id, shipId);
@@ -105,30 +129,41 @@ function buildBeacon(THREE) {
  * Once a frame: give each marked piece in `group` its beacon, pulse the
  * rings, and take beacons off pieces no longer marked.
  */
-export function updateThreatBeacons(group, now = Date.now(), { toast = showToastMessage } = {}) {
+export function updateThreatBeacons(group, now = Date.now(), { toast = showToastMessage, gameState = getGameState() } = {}) {
 	if (!group || !Array.isArray(group.children)) return;
+	const live = new Set(activeThreats(now));
+	// Nothing marked and nothing wearing a beacon: nothing to do this frame.
+	if (live.size === 0 && wearing.size === 0) return;
 	const THREE = getTHREE();
 	if (!THREE) return;
-	const live = new Set(activeThreats(now));
 	const pulse = 1 + 0.18 * Math.sin(now / 180);
+	const seen = new Set();
 	for (const piece of group.children) {
 		const id = piece?.userData?.id;
 		if (id == null) continue;
-		let beacon = piece.getObjectByName ? piece.getObjectByName('threat-beacon') : null;
+		seen.add(String(id));
+		// (the beacon is a direct child: no deep search)
+		let beacon = Array.isArray(piece.children)
+			? piece.children.find(c => c && c.name === 'threat-beacon') || null
+			: null;
 		if (live.has(String(id))) {
 			if (!beacon) {
 				beacon = buildBeacon(THREE);
 				piece.add(beacon);
 			}
+			wearing.add(String(id));
 			// (undo the piece's own scale: the beacon keeps its size)
 			const sc = piece.scale || { x: 1, y: 1, z: 1 };
 			beacon.scale.set(1 / (sc.x || 1), 1 / (sc.y || 1), 1 / (sc.z || 1));
 			const ring = beacon.getObjectByName('threat-ring');
 			if (ring) ring.scale.set(pulse, pulse, 1);
-			noteAboard(piece, String(id), toast);
+			noteAboard(piece, String(id), toast, gameState);
 		} else if (beacon) {
 			piece.remove(beacon);
 			announcedAboard.delete(String(id));
+			wearing.delete(String(id));
 		}
 	}
+	// A piece that wore one and has left the board (captured, sunk).
+	for (const id of wearing) if (!seen.has(id)) wearing.delete(id);
 }

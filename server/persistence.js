@@ -170,6 +170,10 @@ function buildSnapshot() {
 			kingLives: Number.isFinite(p.kingLives) ? p.kingLives : undefined,
 			joinedAt: p.joinedAt || null,
 			lastDisconnectAt: p.lastDisconnectAt || null,
+			// captureShield (fair play in the world): a new kingdom's
+			// shelter and the replies owed survive a restart or deploy.
+			shelteredUntil: Number(p.shelteredUntil) || 0,
+			answerDue: p.answerDue && typeof p.answerDue === 'object' ? { ...p.answerDue } : {},
 			eliminatedAt: p.eliminatedAt || null,
 			// The pause allowance survives; an active pause does not (its
 			// auto-resume timer doesn't survive a restart either).
