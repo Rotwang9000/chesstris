@@ -97,7 +97,7 @@ function createPauseService({ io = null, broadcaster = null, persistence = null 
 		}
 		// No pausing out of a check: answer it first (a pause used to
 		// sit out the 20 s and come back with the check gone).
-		if (checkForDefender(World.getWorld(), playerId)) {
+		if (typeof World.getWorld === 'function' && checkForDefender(World.getWorld(), playerId)) {
 			return { ok: false, error: 'in_check', message: 'You are in check: answer it before pausing.', status: buildStatus(player) };
 		}
 		if (state.usesRemaining <= 0) {

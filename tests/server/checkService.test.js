@@ -201,6 +201,8 @@ describe('checkService', () => {
 		const att2 = { id: 'a2', player: 'atk2', type: 'ROOK', position: { x: 9, z: 0 } };
 		const king2 = { id: 'k2', player: 'def2', type: 'KING', position: { x: 9, z: 3 } };
 		world.chessPieces.push(att2, king2);
+		world.players.atk2 = { name: 'Atk2' };
+		world.players.def2 = { name: 'Def2' };
 		expect(service.canDeferCapture(world, att2, 'def2')).toBe(true);
 		const second = service.startCheck({
 			world, attackerPiece: att2, kingPiece: king2,
