@@ -41,6 +41,8 @@ const SIMPLE_FORWARD_EVENTS = Object.freeze([
 	'king_captured',
 	'king_respawned',
 	'king_eliminated',
+	// A young kingdom's king slipped away from a lost check (captureShield).
+	'king_fled',
 	'suicidal_pawn',
 	'pawn_detonation',
 	'king_detonation',

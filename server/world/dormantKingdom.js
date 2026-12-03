@@ -232,6 +232,7 @@ function createDormantKingdomService({ gameManager, broadcaster, persistence, in
 		const result = restoreKingdom(playerId, mode, playerName);
 		if (result && result.success) {
 			const until = captureShield.shelter(World.getWorld(), playerId, captureShield.SHIELD.NEW_KINGDOM_MS);
+			captureShield.founded(World.getWorld(), playerId);
 			result.shelteredMs = until ? Math.max(0, until - Date.now()) : 0;
 		}
 		return result;

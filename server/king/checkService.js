@@ -48,6 +48,7 @@
 const World = require('../world/World');
 const pieces = require('../game/pieces');
 const captureShield = require('../world/captureShield');
+const { respawnKing } = require('./kingLives');
 const {
 	checksOf,
 	allChecks,
@@ -121,7 +122,8 @@ function createCheckService({
 		// again. The caller should capture the king directly when
 		// `startCheck` returns null with this reason.
 		const priorAttempts = attemptsOn(attackerPiece, defenderId);
-		if (priorAttempts >= MAX_CHECK_DEFERS_PER_PIECE) {
+		// (a young kingdom's king is always warned: see captureShield)
+		if (priorAttempts >= MAX_CHECK_DEFERS_PER_PIECE && !captureShield.youngKingMayFlee(world, defenderId)) {
 			console.log(
 				`[Check] ${attackerPiece.player} (${attackerPiece.type} ${attackerPiece.id}) `
 				+ `exhausted check grace on ${defenderId} (${priorAttempts}/${MAX_CHECK_DEFERS_PER_PIECE}) — direct capture.`
@@ -266,6 +268,13 @@ function createCheckService({
 			return;
 		}
 
+		// A young kingdom (captureShield.youngKingMayFlee): the king
+		// slips away home and the realm stands.
+		if (king && captureShield.youngKingMayFlee(world, snapshot.defenderId)) {
+			fleeHome(world, snapshot, king);
+			return;
+		}
+
 		try {
 			io.to(world.id).emit('chess_check_expired', {
 				defenderId: snapshot.defenderId,
@@ -303,6 +312,42 @@ function createCheckService({
 			console.error('[Check] expire capture failed:', captureErr);
 		}
 		console.log(`[Check] expired — auto-capturing ${snapshot.defenderId} for ${snapshot.attackerId}.`);
+	}
+
+	/** A young king caught by a lost check goes home instead of being taken. */
+	function fleeHome(world, snapshot, king) {
+		const defenderId = String(snapshot.defenderId);
+		const player = world.players ? world.players[defenderId] : null;
+		const escapesLeft = captureShield.noteKingFled(world, defenderId);
+		let moved = null;
+		try {
+			moved = respawnKing({ world, player, playerId: defenderId, piece: king });
+		} catch (err) {
+			console.warn('[Check] young king flight failed:', err.message);
+		}
+		const payload = {
+			defenderId,
+			attackerId: snapshot.attackerId,
+			kingPieceId: king.id,
+			from: moved ? moved.from : null,
+			to: moved ? moved.to : null,
+			escapesLeft,
+		};
+		try {
+			io.to(world.id).emit('chess_check_cleared', {
+				defenderId, attackerId: snapshot.attackerId, reason: 'king_fled',
+			});
+			io.to(world.id).emit('king_fled', payload);
+		} catch (emitErr) {
+			console.warn('[Check] emit king_fled failed:', emitErr.message);
+		}
+		if (activityLog && typeof activityLog.record === 'function') {
+			try { activityLog.record('king_fled', payload); } catch (_e) { /* best-effort */ }
+		}
+		World.markDirty();
+		try { broadcaster.broadcastGameUpdate(); }
+		catch (broadcastErr) { console.warn('[Check] broadcast failed:', broadcastErr.message); }
+		console.log(`[Check] expired — ${defenderId}'s young king fled home (${escapesLeft} escapes left).`);
 	}
 
 	function isPlayerInCheck(world, playerId) {
@@ -447,7 +492,8 @@ function createCheckService({
 	function canDeferCapture(world, attackerPiece, defenderId) {
 		if (!world || !attackerPiece) return false;
 		if (defenderId != null && checkForDefender(world, defenderId)) return false;
-		return attemptsOn(attackerPiece, defenderId) < MAX_CHECK_DEFERS_PER_PIECE;
+		return attemptsOn(attackerPiece, defenderId) < MAX_CHECK_DEFERS_PER_PIECE
+			|| captureShield.youngKingMayFlee(world, defenderId);
 	}
 
 	return {

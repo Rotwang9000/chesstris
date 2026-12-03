@@ -4,6 +4,16 @@
  */
 
 const shipRules = require('../battle/shipRules');
+const captureShield = require('../world/captureShield');
+
+/**
+ * Worth marching on? Not a sheltered kingdom's piece
+ * (world/captureShield.js): nothing of it can be taken yet, and a bot
+ * camped on its border the moment the shelter ends is no fair start.
+ */
+function huntable(world, piece) {
+	return !captureShield.isSheltered(world, piece.player);
+}
 
 const COMPUTER_DIFFICULTY = Object.freeze({
 	EASY: 'easy',
@@ -84,10 +94,10 @@ function piecePos(piece) {
 	return { x: p.x, z: p.z };
 }
 
-/** Nearest opposing king (or any opposing piece if no king). */
+/** Nearest opposing king (or any opposing piece if no king), sheltered kingdoms aside. */
 function nearestEnemyFocus(world, computerId) {
 	const opponents = (world.chessPieces || []).filter(
-		p => p && String(p.player) !== String(computerId)
+		p => p && String(p.player) !== String(computerId) && huntable(world, p)
 	);
 	if (opponents.length === 0) return null;
 
@@ -188,7 +198,7 @@ function hasAttackOpportunity(world, computerId) {
 		p => p && String(p.player) === String(computerId)
 	);
 	const opponentPieces = (world.chessPieces || []).filter(
-		p => p && String(p.player) !== String(computerId)
+		p => p && String(p.player) !== String(computerId) && huntable(world, p)
 	);
 	if (myPieces.length === 0 || opponentPieces.length === 0) return false;
 

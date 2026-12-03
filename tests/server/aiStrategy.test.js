@@ -69,6 +69,29 @@ describe('AI hunt strategy', () => {
 		expect(focus.distance).toBe(manhattan({ x: 0, z: 0 }, { x: 10, z: 0 }));
 	});
 
+	test('a sheltered kingdom is no target: bots march on the next nearest, or none', () => {
+		World.resetWorld();
+		Sessions.clearAll();
+		const world = World.getWorld();
+		world.players = {
+			ai: { isComputer: true },
+			fresh: { shelteredUntil: Date.now() + 60000 },
+			old: {},
+		};
+		world.chessPieces = [
+			{ id: 'ak', type: 'KING', player: 'ai', position: { x: 0, z: 0 } },
+			{ id: 'fk', type: 'KING', player: 'fresh', position: { x: 3, z: 0 } },
+			{ id: 'ok', type: 'KING', player: 'old', position: { x: 30, z: 0 } },
+		];
+		expect(nearestEnemyFocus(world, 'ai').piece.id).toBe('ok');
+		expect(hasAttackOpportunity(world, 'ai')).toBe(false);
+		world.chessPieces.pop();
+		expect(nearestEnemyFocus(world, 'ai')).toBeNull();
+		world.players.fresh.shelteredUntil = 0;
+		expect(nearestEnemyFocus(world, 'ai').piece.id).toBe('fk');
+		expect(hasAttackOpportunity(world, 'ai')).toBe(true);
+	});
+
 	test('AI capture of a rook lands in the basket', () => {
 		World.resetWorld();
 		Sessions.clearAll();

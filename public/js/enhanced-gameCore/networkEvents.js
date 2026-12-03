@@ -734,6 +734,37 @@ function handleKingCaptured(payload) {
 	}
 }
 
+/**
+ * A young kingdom's king was caught by a check and fled home instead of
+ * the realm falling (server/world/captureShield.js). Words for both
+ * sides; anyone else reads it in the activity log.
+ */
+export function kingFledText(payload, localId) {
+	if (!payload) return null;
+	const left = Math.max(0, Number(payload.escapesLeft) || 0);
+	if (String(payload.defenderId) === String(localId)) {
+		return left > 0
+			? `Your young king slipped away home! A new kingdom's king can do that ${left} more time${left === 1 ? '' : 's'} — next time, answer the check.`
+			: 'Your young king slipped away home, for the last time: next time the check is lost, so is the kingdom.';
+	}
+	if (String(payload.attackerId) === String(localId)) {
+		return "Their kingdom is young: the king slipped away home instead of falling.";
+	}
+	return null;
+}
+
+function handleKingFled(payload) {
+	try {
+		const text = kingFledText(payload, gameState.localPlayerId);
+		if (text) showToastMessage(text, { variant: 'alert', duration: 7000 });
+		if (typeof window.updateBoardVisuals === 'function') {
+			try { window.updateBoardVisuals(); } catch (_e) { /* best-effort */ }
+		}
+	} catch (e) {
+		console.error('Error handling king_fled:', e);
+	}
+}
+
 function handleKingRespawned(payload) {
 	try {
 		if (!payload || !payload.playerId) return;
@@ -952,6 +983,7 @@ export function setupNetworkEvents(hooks = {}) {
 	NetworkManager.on('pawn_promotion_available', handlePawnPromotionAvailable);
 	NetworkManager.on('king_captured', handleKingCaptured);
 	NetworkManager.on('king_respawned', handleKingRespawned);
+	NetworkManager.on('king_fled', handleKingFled);
 	NetworkManager.on('king_eliminated', handleKingEliminated);
 	// Check (deferred king-capture). The server holds the would-be
 	// capture for `CHECK_DEADLINE_MS` so the defender has a chance to

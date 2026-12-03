@@ -768,6 +768,52 @@ describe('BoardManager', () => {
 	});
 	
 	describe('settleAirbornePieces', () => {
+		describe('a sheltered kingdom loses no pieces to a line clear (captureShield)', () => {
+			const shelterOf = (game, id) => { game.players[id].shelteredUntil = Date.now() + 60000; };
+			const piecesAt = (game, x, z) => (boardManager.getCell(game.board, x, z) || []).filter(i => i.type === 'chess');
+
+			test('a piece with no ground under it steps to its own ground nearby, not into the water', () => {
+				const game = createGame(boardManager);
+				addPlayer(game, 'p2');
+				shelterOf(game, 'p2');
+				boardManager.setCell(game.board, 6, 4, [{ type: 'tetromino', player: 'p2' }]);
+				game.chessPieces.push({ id: 'p2-PAWN', type: 'PAWN', player: 'p2', position: { x: 4, z: 4 } });
+				const outcomes = boardManager.settleAirbornePieces(game, [{ pieceId: 'p2-PAWN', x: 4, z: 4 }], {});
+				expect(outcomes[0]).toMatchObject({ outcome: 'landed', x: 6, z: 4, sheltered: true });
+				expect(game.chessPieces.find(p => p.id === 'p2-PAWN').position).toEqual({ x: 6, z: 4 });
+				expect(piecesAt(game, 6, 4)).toHaveLength(1);
+			});
+
+			test('a sheltered piece under a landing one makes room instead of being knocked off', () => {
+				const game = createGame(boardManager);
+				addPlayer(game, 'p1');
+				addPlayer(game, 'p2');
+				shelterOf(game, 'p2');
+				boardManager.setCell(game.board, 7, 11, [
+					{ type: 'tetromino', player: 'p2' },
+					{ type: 'chess', player: 'p2', pieceId: 'p2-ROOK' },
+				]);
+				boardManager.setCell(game.board, 7, 12, [{ type: 'tetromino', player: 'p2' }]);
+				game.chessPieces.push(
+					{ id: 'p2-ROOK', type: 'ROOK', player: 'p2', position: { x: 7, z: 11 } },
+					{ id: 'p1-KNIGHT', type: 'KNIGHT', player: 'p1', position: { x: 7, z: 11 } },
+				);
+				const outcomes = boardManager.settleAirbornePieces(game, [{ pieceId: 'p1-KNIGHT', x: 7, z: 11 }], {});
+				expect(outcomes[0].bumpedPieceId).toBeUndefined();
+				expect(game.chessPieces.find(p => p.id === 'p2-ROOK').position).toEqual({ x: 7, z: 12 });
+				expect(piecesAt(game, 7, 11).map(i => i.pieceId)).toEqual(['p1-KNIGHT']);
+			});
+
+			test('nowhere near to go, or the shelter over: the usual loss', () => {
+				const game = createGame(boardManager);
+				addPlayer(game, 'p2');
+				shelterOf(game, 'p2');
+				boardManager.setCell(game.board, 20, 4, [{ type: 'tetromino', player: 'p2' }]);   // too far
+				game.chessPieces.push({ id: 'p2-PAWN', type: 'PAWN', player: 'p2', position: { x: 4, z: 4 } });
+				expect(boardManager.settleAirbornePieces(game, [{ pieceId: 'p2-PAWN', x: 4, z: 4 }], {})[0].outcome).toBe('fell');
+			});
+		});
+
 		test('outcomes include the owning player so the client can scope sound/toast cues', () => {
 			const game = createGame(boardManager);
 			addPlayer(game, 'p1');
