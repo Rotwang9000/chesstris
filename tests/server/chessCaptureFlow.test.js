@@ -372,6 +372,39 @@ describe('server/sockets/chess — capture event flow', () => {
 		}
 	});
 
+	test('a check answered by taking the checking king is a capture, and ends the check', () => {
+		jest.useFakeTimers();
+		try {
+			const { createCheckService } = require(path.join('..', '..', 'server', 'king', 'checkService'));
+			const world = World.getWorld();
+			const p1King = world.chessPieces.find(p => p.id === 'p1-K');
+			const p2King = world.chessPieces.find(p => p.id === 'p2-K');
+			// p1's king has walked up beside p2's king; p2's rook can take it
+			const rook = placeChessPiece(world, boardManager, 'p2-R', 'ROOK', 'p2', 0, 4);
+			jest.spyOn(chessManager, 'isValidChessMove').mockReturnValue(true);
+			const kingCaptureService = { executeKingCapture: jest.fn(), resolveKingCapture: jest.fn(() => ({ executed: true })) };
+			const checkService = createCheckService({
+				io, gameManager: { chessManager }, broadcaster, kingCaptureService, activityLog,
+			});
+			checkService.startCheck({
+				world, attackerPiece: p1King, kingPiece: p2King,
+				queuedMove: { captorId: 'p1', defeatedId: 'p2', toX: 10, toZ: 0, attackerPieceId: 'p1-K' },
+			});
+			const { socket } = buildCtx('p2', { checkService, kingCaptureService });
+			let ack = null;
+			socket.trigger('chess_move', { pieceId: 'p2-R', targetPosition: { x: 0, z: 0 } }, (r) => { ack = r; });
+			expect(ack).toMatchObject({ success: true });
+			expect(ack.check).toBeFalsy();
+			expect(rook.position).toEqual({ x: 0, z: 0 });
+			expect(checkService.isPlayerInCheck(world, 'p2')).toBe(false);
+			expect(checkService.isPlayerInCheck(world, 'p1')).toBe(false);
+			expect(kingCaptureService.resolveKingCapture).toHaveBeenCalledWith({ captorId: 'p2', defeatedId: 'p1' });
+			checkService.reset();
+		} finally {
+			jest.useRealTimers();
+		}
+	});
+
 	test('`chessFailed` preserves reason=piece_gone so the client can react', () => {
 		const world = World.getWorld();
 		placeChessPiece(world, boardManager, 'p1-R', 'ROOK', 'p1', 3, 5);

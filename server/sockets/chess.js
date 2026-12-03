@@ -463,8 +463,14 @@ function registerChessHandlers(socket, ctx) {
 					// has to evade EVERY threat (validateEscape checks all
 					// opposing pieces), so the second attacker simply
 					// waits for this window to resolve. (Chess-C2)
+					// Answering a check of our own by taking a king (the
+					// checking one, as in chess): that is the escape
+					// `validateEscape` passed above, so it happens now. Made
+					// into a check of its own, the piece stayed put and our
+					// check ran out (2026-12-03 review).
+					const escapingCheck = !!(checkService && checkForDefender(world, playerId));
 					if (target && String(target.type || '').toUpperCase() === 'KING'
-						&& checkService && checkForDefender(world, target.player)) {
+						&& checkService && !escapingCheck && checkForDefender(world, target.player)) {
 						if (callback) {
 							callback({
 								success: false,
@@ -476,7 +482,7 @@ function registerChessHandlers(socket, ctx) {
 					}
 
 					if (target && String(target.type || '').toUpperCase() === 'KING'
-						&& checkService) {
+						&& checkService && !escapingCheck) {
 						const started = checkService.startCheck({
 							world,
 							attackerPiece: piece,
@@ -751,6 +757,11 @@ function registerChessHandlers(socket, ctx) {
 			}
 
 			if (capturedPiece && capturedPiece.type === 'KING') {
+				// (a check answered by taking the king: over)
+				if (checkService && checkForDefender(world, playerId)) {
+					try { checkService.cancelCheck(world, 'escaped', playerId); }
+					catch (e) { console.warn('[Check] cancel after escape failed:', e.message); }
+				}
 				handleKingCaptured({
 					world, playerId, capturedPiece, callback,
 					piece, kingCaptureService, broadcaster, spectatorRegistry,

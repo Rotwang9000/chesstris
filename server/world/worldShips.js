@@ -538,13 +538,15 @@ function reconcile(world, hooks = {}) {
 		const rest = cells[key].filter(item => !rules.isWorldShipItem(item));
 		if (rest.length > 0) cells[key] = rest;
 		else delete cells[key];
-		if (passenger && typeof hooks.removePiece === 'function') hooks.removePiece(passenger, 'ship_trapped');
+		// (a sheltered kingdom's warrior steps ashore instead: see shelterRefuge)
+		const rescued = !!(passenger && typeof hooks.rescuePiece === 'function' && hooks.rescuePiece(passenger));
+		if (passenger && !rescued && typeof hooks.removePiece === 'function') hooks.removePiece(passenger, 'ship_trapped');
 		fleet.noRebuild[owner] = true;
 		delete fleet.known[String(entry.ship.shipId)];
 		const report = {
 			shipId: String(entry.ship.shipId), playerId: owner, x: entry.x, z: entry.z,
-			passengerId: passenger ? String(passenger.id) : null,
-			passengerType: passenger ? passenger.type : null,
+			passengerId: passenger && !rescued ? String(passenger.id) : null,
+			passengerType: passenger && !rescued ? passenger.type : null,
 		};
 		out.trapped.push(report);
 		emitAll('ship_trapped', report);

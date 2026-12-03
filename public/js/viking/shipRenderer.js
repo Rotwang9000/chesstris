@@ -1189,11 +1189,18 @@ function ghostSpriteMatOf(THREE, mat) {
 	return m;
 }
 
+/** Part of the red "this piece took yours" beacon (threatBeacon.js)? It keeps its own look. */
+function inBeacon(o, root) {
+	for (let p = o; p && p !== root; p = p.parent) if (p.name === 'threat-beacon') return true;
+	return false;
+}
+
 function matteRider(root, gameState) {
 	const THREE = state.THREE;
 	const parts = [];
 	const letters = [];
 	root.traverse((o) => {
+		if (inBeacon(o, root)) return;
 		if (o.isSprite && o.material && o.material.map && o.visible !== false && !SKIP_MATTE.test(o.name || '')
 			&& !(o.userData && (o.userData.vkGhosted || o.userData.vkRiderGhost))) letters.push(o);
 		if (!o.isMesh || !o.material || o.visible === false || SKIP_MATTE.test(o.name || '') || (o.userData && o.userData.vkOrigMat)) return;

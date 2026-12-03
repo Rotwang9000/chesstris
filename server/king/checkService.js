@@ -138,7 +138,12 @@ function createCheckService({
 		// persistence snapshots without needing a parallel structure
 		// on the world. The count dies with the piece (capture /
 		// removal) — exactly the lifecycle we want.
-		const attempt = bumpAttempts(attackerPiece, defenderId);
+		// (not counted against a young king that may still flee: once its
+		// escapes are spent, its attackers still owe the usual warnings —
+		// "next time the check is lost, so is the kingdom" must be true)
+		const attempt = captureShield.youngKingMayFlee(world, defenderId)
+			? priorAttempts + 1
+			: bumpAttempts(attackerPiece, defenderId);
 
 		const check = {
 			defenderId,
@@ -270,8 +275,8 @@ function createCheckService({
 
 		// A young kingdom (captureShield.youngKingMayFlee): the king
 		// slips away home and the realm stands.
-		if (king && captureShield.youngKingMayFlee(world, snapshot.defenderId)) {
-			fleeHome(world, snapshot, king);
+		if (king && captureShield.youngKingMayFlee(world, snapshot.defenderId)
+			&& fleeHome(world, snapshot, king)) {
 			return;
 		}
 
@@ -318,13 +323,15 @@ function createCheckService({
 	function fleeHome(world, snapshot, king) {
 		const defenderId = String(snapshot.defenderId);
 		const player = world.players ? world.players[defenderId] : null;
-		const escapesLeft = captureShield.noteKingFled(world, defenderId);
 		let moved = null;
 		try {
-			moved = respawnKing({ world, player, playerId: defenderId, piece: king });
+			moved = moveToSafety(world, defenderId, king) || respawnKing({ world, player, playerId: defenderId, piece: king });
 		} catch (err) {
 			console.warn('[Check] young king flight failed:', err.message);
 		}
+		// (nowhere to go: the check takes its course)
+		if (!moved || !moved.to) return false;
+		const escapesLeft = captureShield.noteKingFled(world, defenderId);
 		const payload = {
 			defenderId,
 			attackerId: snapshot.attackerId,
@@ -348,6 +355,47 @@ function createCheckService({
 		try { broadcaster.broadcastGameUpdate(); }
 		catch (broadcastErr) { console.warn('[Check] broadcast failed:', broadcastErr.message); }
 		console.log(`[Check] expired — ${defenderId}'s young king fled home (${escapesLeft} escapes left).`);
+		return true;
+	}
+
+	/**
+	 * Where a fleeing young king goes: the free square of its own ground
+	 * nearest its home that no enemy piece attacks (moving one square
+	 * and staying in reach was no escape: 2026-12-03 review). Moves the
+	 * king there and returns `{from, to}`, or null (the caller falls back
+	 * to the plain trip home).
+	 */
+	function moveToSafety(world, defenderId, king) {
+		const cells = world.board && world.board.cells;
+		if (!cells || !king.position) return null;
+		const zone = world.homeZones ? world.homeZones[defenderId] : null;
+		const home = zone
+			? { x: Math.round((zone.x || 0) + (zone.width || 8) / 2), z: Math.round((zone.z || 0) + (zone.height || 2) / 2) }
+			: king.position;
+		const from = { x: king.position.x, z: king.position.z };
+		const squares = [];
+		for (const [key, items] of Object.entries(cells)) {
+			if (!Array.isArray(items) || items.length === 0) continue;
+			if (!items.some(i => i && (i.type === 'tetromino' || i.type === 'home') && String(i.player) === defenderId)) continue;
+			if (items.some(i => i && (i.type === 'chess' || i.type === 'ship'))) continue;
+			const [x, z] = key.split(',').map(Number);
+			if (!Number.isFinite(x) || !Number.isFinite(z)) continue;
+			squares.push({ x, z, d: Math.abs(x - home.x) + Math.abs(z - home.z) });
+		}
+		squares.sort((a, b) => a.d - b.d || a.x - b.x || a.z - b.z);
+		const REACH = 16;
+		const enemies = (world.chessPieces || []).filter(p => p && p.position && String(p.player) !== defenderId);
+		const attacked = (q) => enemies.some(p => Math.max(Math.abs(p.position.x - q.x), Math.abs(p.position.z - q.z)) <= REACH
+			&& (() => {
+				try { return gameManager.chessManager.isValidChessMove(world, p, q.x, q.z, { threatOnly: true }); }
+				catch (_e) { return false; }
+			})());
+		for (const q of squares.slice(0, 60)) {
+			pieces.relocatePiece(world, king, q);
+			if (!attacked(q)) return { from, to: { x: q.x, z: q.z } };
+		}
+		pieces.relocatePiece(world, king, from);
+		return null;
 	}
 
 	function isPlayerInCheck(world, playerId) {

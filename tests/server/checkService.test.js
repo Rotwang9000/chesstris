@@ -25,6 +25,7 @@ jest.mock('../../server/world/World', () => ({
 jest.mock('../../server/game/pieces', () => ({
 	removePiece: jest.fn(),
 	stripChessMarker: jest.fn(),
+	relocatePiece: jest.fn(),
 	REMOVAL_REASONS: { CAPTURED: 'captured' },
 }));
 
@@ -235,6 +236,7 @@ describe('checkService', () => {
 			world.board.cells = { '11,10': [{ type: 'home', player: 'def' }] };
 			captureShield.founded(world, 'def');
 			pieces.removePiece.mockClear();
+			pieces.relocatePiece.mockImplementation((_w, piece, q) => { piece.position = { x: q.x, z: q.z }; return true; });
 		});
 
 		test('a lost check sends the king home instead of the realm falling', () => {
@@ -260,18 +262,31 @@ describe('checkService', () => {
 			expect(openCheck()).toBeTruthy();
 		});
 
-		test('after its escapes are spent, the usual rules: the realm falls', () => {
+		test('after its escapes are spent, the usual rules: warned, then the realm falls', () => {
 			for (let i = 0; i < captureShield.SHIELD.YOUNG_KING_ESCAPES; i++) {
 				openCheck();
 				service.expireCheck('w1', 'def');
 			}
 			expect(kingCaptureService.executeKingCapture).not.toHaveBeenCalled();
-			// (the piece has spent its own warnings too by now)
-			expect(service.canDeferCapture(world, world.attacker, 'def')).toBe(false);
-			world.attacker.checkAttempts = {};
-			openCheck();
+			// the escapes cost the attacker none of its warnings: the next
+			// attack is still a check, as the defender was told
+			expect(service.canDeferCapture(world, world.attacker, 'def')).toBe(true);
+			expect(openCheck()).toBeTruthy();
 			service.expireCheck('w1', 'def');
 			expect(kingCaptureService.executeKingCapture).toHaveBeenCalledWith('atk', 'def');
+		});
+
+		test('it flees to the nearest square of its own that no enemy attacks', () => {
+			world.board.cells['12,10'] = [{ type: 'tetromino', player: 'def' }];
+			world.board.cells['20,10'] = [{ type: 'tetromino', player: 'def' }];
+			// the rook reaches every square but (20,10)
+			gameManager.chessManager.isValidChessMove.mockImplementation((_w, _p, x, z) => !(x === 20 && z === 10));
+			openCheck();
+			gameManager.chessManager.isValidChessMove.mockImplementation((_w, _p, x, z) => !(x === 20 && z === 10));
+			service.expireCheck('w1', 'def');
+			expect(world.king.position).toEqual({ x: 20, z: 10 });
+			const fled = emitted().find(([ev]) => ev === 'king_fled');
+			expect(fled[1].to).toEqual({ x: 20, z: 10 });
 		});
 
 		test('young only for a while; bots and battle seats never', () => {
