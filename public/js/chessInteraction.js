@@ -40,6 +40,7 @@ import {
 import { passengerPose } from './viking/shipRenderer.js';
 import { displayNameOf } from './playerNames.js';
 import { placeLabel } from './placeNames.js';
+import { addDeckMarkers } from './deckMarkers.js';
 
 /**
  * In-flight chess move tracker.
@@ -830,6 +831,15 @@ export function highlightValidMoves(validMoves) {
 
 		window.moveHighlightsGroup.add(highlight);
 	});
+
+	// Longships: mark the hull's second square the moves go through.
+	try {
+		addDeckMarkers(window.moveHighlightsGroup, validMoves, {
+			THREE,
+			toWorld: sq => translatePosition({ x: sq.x, z: sq.z }, gameState, true),
+			deckY: () => SHIP_DECK_Y,
+		});
+	} catch (_e) { /* markers are a hint only */ }
 }
 
 export function clearMoveHighlights() {
@@ -846,6 +856,31 @@ export function clearMoveHighlights() {
 
 // A tap on the piece card deselects the piece (and so hides the card).
 setCardTapHandler(() => clearChessSelection());
+
+// In-page handle for playtests and debugging (as window.__tetchesShips):
+// select a piece by id as a tap would. Client-side only; the server
+// still judges every move.
+if (typeof window !== 'undefined') {
+	window.__tetchesChess = {
+		select: (pieceId) => {
+			const mesh = findChessPieceMeshById(pieceId);
+			if (!mesh) return false;
+			selectChessPiece(mesh);
+			return true;
+		},
+		clear: () => clearChessSelection(),
+	};
+}
+
+function findChessPieceMeshById(pieceId) {
+	const scene = getScene();
+	if (!scene || pieceId == null) return null;
+	let found = null;
+	scene.traverse(o => {
+		if (!found && o.userData && o.userData.type === 'chessPiece' && String(o.userData.id) === String(pieceId)) found = o;
+	});
+	return found;
+}
 
 export function clearChessSelection() {
 	const gameState = getGameState();
