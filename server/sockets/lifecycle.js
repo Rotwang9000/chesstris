@@ -6,7 +6,6 @@
 
 const World = require('../world/World');
 const Sessions = require('../world/Sessions');
-const captureShield = require('../world/captureShield');
 const { isWorldAdminAllowed } = require('../security/adminGate');
 const { isDevelopmentEnv } = require('../security/env');
 
@@ -211,11 +210,6 @@ function registerLifecycleHandlers(socket, ctx) {
 				if (callback) callback({ success: false, error: result?.error || 'restore_failed' });
 				return;
 			}
-			// A kingdom set down again (relocated or fresh) is as new as a
-			// first one: the same shelter (world/captureShield.js).
-			const shelteredUntil = captureShield.shelter(
-				World.getWorld(), playerId, captureShield.SHIELD.NEW_KINGDOM_MS,
-			);
 			const worldId = World.getWorldId();
 			socket.join(worldId);
 			broadcaster.emitFullStateTo(socket);
@@ -227,7 +221,7 @@ function registerLifecycleHandlers(socket, ctx) {
 					relocateFallback: !!result.relocateFallback,
 					relocated: result.relocated || null,
 					homeZone: result.homeZone || null,
-					shelteredMs: shelteredUntil ? Math.max(0, shelteredUntil - Date.now()) : 0,
+					shelteredMs: Number(result.shelteredMs) || 0,
 					gameState: broadcaster.buildGameStatePayload(),
 				});
 			}

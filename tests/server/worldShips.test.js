@@ -10,7 +10,8 @@
  *   • raids: landing away from your king starts a clock, captures
  *     extend it, getting back aboard ends it, running out loses the piece;
  *   • away rulers: raiders may visit but take neither pieces, ground nor
- *     ships;
+ *     ships; nor may anyone seize, nor a raider take ground from, a
+ *     sheltered new kingdom;
  *   • a frozen pawn on the coast can be launched as a longship.
  */
 
@@ -325,6 +326,43 @@ describe('away rulers', () => {
 		raiderNextToKnight();
 		online.delete('p1');
 		expect(move('p0', 'r', 20, 0)).toMatchObject({ success: true });
+	});
+});
+
+describe('sheltered kingdoms (world/captureShield.js)', () => {
+	const shelterP1 = (ms = 60_000) => { World.getWorld().players.p1.shelteredUntil = Date.now() + ms; };
+
+	test('a sheltered kingdom\'s ship cannot be seized; once the shelter ends it can', () => {
+		ship(8, 0, 'p1', 'theirs');
+		piece('r', 'ROOK', 7, 0, 'p0');
+		shelterP1();
+		expect(move('p0', 'r', 8, 0)).toMatchObject({ success: false, reason: 'sheltered' });
+		expect(shipAt(cellAt(8, 0)).player).toBe('p1');
+		World.getWorld().players.p1.shelteredUntil = Date.now() - 1;
+		World.getWorld().players.p0.lastChessMoveAt = 0;
+		expect(move('p0', 'r', 8, 0)).toMatchObject({ success: true });
+		expect(shipAt(cellAt(8, 0)).player).toBe('p0');
+	});
+
+	test('a raider landing on a sheltered kingdom takes no ground', () => {
+		ship(19, 0, 'p0', 'w-r');
+		piece('r', 'ROOK', 19, 0, 'p0');
+		shelterP1();
+		expect(move('p0', 'r', 20, 0)).toMatchObject({ success: true });
+		const ground = cellAt(20, 0).filter(i => i.type !== 'chess');
+		expect(ground.every(i => i.player === 'p1')).toBe(true);
+	});
+
+	test('the right of reply alone neither blocks a seize nor keeps the ground', () => {
+		World.getWorld().players.p1.answerDue = { p0: Date.now() };
+		const world = World.getWorld();
+		expect(worldShips.isShelteredFrom(world, 'p0', 'p1')).toBe(false);
+		expect(worldShips.keepsGroundOwner(world, { player: 'p0' }, 'p1', () => true)).toBe(false);
+		shelterP1();
+		expect(worldShips.isShelteredFrom(world, 'p0', 'p1')).toBe(true);
+		expect(worldShips.keepsGroundOwner(world, { player: 'p0' }, 'p1', () => true)).toBe(true);
+		// Your own ground is always yours.
+		expect(worldShips.keepsGroundOwner(world, { player: 'p1' }, 'p1', () => true)).toBe(false);
 	});
 });
 

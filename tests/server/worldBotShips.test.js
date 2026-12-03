@@ -260,6 +260,88 @@ describe('worldShipPlanner', () => {
 	});
 });
 
+describe('worldShipPlanner and the capture shield (world/captureShield.js)', () => {
+	const pieceById = id => World.getWorld().chessPieces.find(p => p.id === id);
+	const rival = () => World.getWorld().players[RIVAL];
+
+	test('earliestArrivalMs: free within reach, then one fastest leg per SAIL_MAX squares', () => {
+		expect(planner.earliestArrivalMs(0)).toBe(0);
+		expect(planner.earliestArrivalMs(14)).toBe(0);
+		expect(planner.earliestArrivalMs(15)).toBe(planner.FASTEST_LEG_MS);
+		expect(planner.earliestArrivalMs(14 + 8 * 3)).toBe(3 * planner.FASTEST_LEG_MS);
+		expect(planner.FASTEST_LEG_MS).toBe(5000);
+	});
+
+	test('a kingdom still sheltered when the ship could arrive is not a target', () => {
+		twoKingdoms();
+		piece('rr', 'ROOK', 31, 0, RIVAL);
+		ship(3, -1);
+		passenger('bn', 'KNIGHT', 3, -1);
+		// 33 squares from the king: three legs, 15 s at the earliest.
+		rival().shelteredUntil = NOW + 90_000;
+		const ctx = planner.worldContext(World.getWorld(), BOT, { now: NOW, isOnline });
+		expect(ctx.guarded.get(RIVAL)).toBe(NOW + 90_000);
+		expect(planner.raidTargets(ctx, findShip())).toEqual([]);
+		expect(planner.hasRaidTarget(ctx, planner.shipsOf(World.getWorld(), BOT))).toBe(false);
+		// Nowhere to raid: the ship stays alongside home.
+		expect(plan()).toBeNull();
+	});
+
+	test('a shelter that will have ended by the time the ship gets there does not stop the voyage', () => {
+		twoKingdoms();
+		piece('rr', 'ROOK', 31, 0, RIVAL);
+		ship(3, -1);
+		passenger('bn', 'KNIGHT', 3, -1);
+		rival().shelteredUntil = NOW + 10_000;
+		expect(plan()).toMatchObject({ kind: 'raid', target: RIVAL });
+		// ...and the same shelter, seen from right alongside, is skipped.
+		const ctx = planner.worldContext(World.getWorld(), BOT, { now: NOW, isOnline });
+		expect(planner.raidTargets(ctx, { x: 33, z: -1 })).toEqual([]);
+	});
+
+	test('a ship moored beside a sheltered kingdom does not wait there for a landing', () => {
+		twoKingdoms();
+		piece('rr', 'ROOK', 31, 0, RIVAL);
+		ship(29, -1);
+		passenger('bn', 'KNIGHT', 29, -1);
+		// Unsheltered: a capture on landing, so it stays.
+		expect(plan()).toBeNull();
+		rival().shelteredUntil = NOW + 60_000;
+		const ctx = planner.worldContext(World.getWorld(), BOT, { now: NOW, isOnline });
+		expect(planner.landingValue(ctx, { x: 29, z: -1 }, pieceById('bn'))).toBe(0);
+		// Its pieces still count as danger (they can strike back).
+		expect(ctx.enemies.find(e => e.id === 'rr')).toMatchObject({ guarded: true });
+		expect(plan()).toMatchObject({ kind: 'home' });
+		// Once the shelter is over, the landing is worth it again.
+		const later = planner.worldContext(World.getWorld(), BOT, { now: NOW + 60_000, isOnline });
+		expect(planner.landingValue(later, { x: 29, z: -1 }, pieceById('bn'))).toBeGreaterThan(0);
+	});
+
+	test('the right of reply: a victim owed an answer is not counted until it moves or the wait is over', () => {
+		twoKingdoms();
+		piece('rr', 'ROOK', 31, 0, RIVAL);
+		ship(29, -1);
+		passenger('bn', 'KNIGHT', 29, -1);
+		rival().answerDue = { [BOT]: NOW - 1000 };
+		rival().lastChessMoveAt = NOW - 5000;
+		let ctx = planner.worldContext(World.getWorld(), BOT, { now: NOW, isOnline });
+		expect(planner.landingValue(ctx, { x: 29, z: -1 }, pieceById('bn'))).toBe(0);
+		// They answered: fair game again.
+		rival().lastChessMoveAt = NOW;
+		ctx = planner.worldContext(World.getWorld(), BOT, { now: NOW + 1, isOnline });
+		expect(planner.landingValue(ctx, { x: 29, z: -1 }, pieceById('bn'))).toBeGreaterThan(0);
+	});
+
+	test('the planner stays deterministic with a shield in play', () => {
+		twoKingdoms();
+		piece('rr', 'ROOK', 31, 0, RIVAL);
+		ship(3, -1);
+		passenger('bn', 'KNIGHT', 3, -1);
+		rival().shelteredUntil = NOW + 10_000;
+		expect(plan()).toEqual(plan());
+	});
+});
+
 describe('maybeSail and chess moves in the world', () => {
 	let emitted;
 	let claims;
@@ -358,6 +440,18 @@ describe('maybeSail and chess moves in the world', () => {
 		const back = World.getWorld().chessPieces.find(p => p.id === aboard.id);
 		expect(shipAt(cellAt(back.position.x, back.position.z))).toMatchObject({ shipId: 'w-bot' });
 		expect(back.raid).toBeUndefined();
+	});
+
+	test('no boarding while the only kingdom in reach is sheltered past any arrival', () => {
+		twoKingdoms();
+		World.getWorld().players[RIVAL].shelteredUntil = NOW + 10 * 60_000;
+		ship(4, -1);
+		jest.spyOn(Math, 'random').mockReturnValue(0);
+		for (let i = 0; i < 5; i++) {
+			jest.setSystemTime(NOW + i * 6000);
+			actions.performStrategicChessMove(BOT, null, null);
+			expect(World.getWorld().chessPieces.some(p => p.position.x === 4 && p.position.z === -1)).toBe(false);
+		}
 	});
 
 	test('no boarding when every kingdom in reach has an away ruler', () => {

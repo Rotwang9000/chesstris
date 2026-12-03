@@ -19,6 +19,9 @@
  *     When it runs out the raider is lost.
  *   • Away rulers are safe: a raider may land on the kingdom of a human
  *     who is offline, but may not capture there, nor seize their ships.
+ *     A newly founded kingdom in its shelter (world/captureShield.js)
+ *     is safe the same way: its ships can't be seized, and a raider
+ *     landing there takes no ground.
  *
  * Bookkeeping that can't live on a cell (the board cell is the single
  * source of truth for a ship) is in `world.worldFleet`, persisted:
@@ -37,6 +40,7 @@
 'use strict';
 
 const moveAudit = require('../game/moveAudit');
+const captureShield = require('./captureShield');
 
 const rules = require('../battle/shipRules');
 const { isBattleRegionCell } = require('../battle/geometry');
@@ -395,9 +399,21 @@ function planChessMove(world, piece, toX, toZ) {
 }
 
 /**
+ * Is `ownerId`'s kingdom in its shelter (a new kingdom, or a ruler just
+ * back: world/captureShield.js) against `moverId`? Only the shelter
+ * counts here, not the right of reply (which is about captures).
+ */
+function isShelteredFrom(world, moverId, ownerId, now = Date.now()) {
+	const veto = captureShield.shieldVeto(world, moverId, ownerId, now);
+	return !!veto && veto.reason === 'sheltered';
+}
+
+/**
  * The away-ruler veto for a world move whose geometry is legal: a
  * raider (on a raid, or stepping off a ship) may not capture an away
- * ruler's piece, and nobody may seize an away ruler's ship.
+ * ruler's piece, and nobody may seize an away ruler's ship, nor a
+ * sheltered kingdom's (captureShield: taking a newcomer's only ship in
+ * its first moments is a capture in all but name).
  *
  * @returns {null | {reason, message}}
  */
@@ -407,8 +423,12 @@ function awayRulerVeto(world, piece, toX, toZ, isOnline) {
 	const toCell = cells[keyOf(toX, toZ)];
 	const refuse = () => ({ reason: 'away_ruler', message: rules.SHIP_REJECTIONS.away_ruler });
 	const toShip = rules.shipAt(toCell);
-	if (toShip && String(toShip.player) !== String(piece.player)
-		&& isAwayRuler(world, toShip.player, isOnline)) return refuse();
+	if (toShip && String(toShip.player) !== String(piece.player)) {
+		if (isAwayRuler(world, toShip.player, isOnline)) return refuse();
+		if (isShelteredFrom(world, piece.player, toShip.player)) {
+			return { reason: 'sheltered', message: captureShield.SHIELD_TEXT.sheltered };
+		}
+	}
 	const target = Array.isArray(toCell) && toCell.find(item => item && item.type === 'chess'
 		&& String(item.player) !== String(piece.player));
 	if (!target) return null;
@@ -420,12 +440,13 @@ function awayRulerVeto(world, piece, toX, toZ, isOnline) {
 
 /**
  * Should a raider landing on (x, z) leave the ground with its owner?
- * True when the ground belongs to an away ruler: visiting takes nothing.
+ * True when the ground belongs to an away ruler, or to a kingdom still
+ * in its shelter: visiting takes nothing.
  */
 function keepsGroundOwner(world, piece, landOwner, isOnline) {
 	if (!piece || landOwner == null) return false;
 	if (String(landOwner) === String(piece.player)) return false;
-	return isAwayRuler(world, landOwner, isOnline);
+	return isAwayRuler(world, landOwner, isOnline) || isShelteredFrom(world, piece.player, landOwner);
 }
 
 /**
@@ -644,6 +665,7 @@ module.exports = {
 	setEnabled,
 	appliesTo,
 	isAwayRuler,
+	isShelteredFrom,
 	landBounds,
 	resetBoundsCache,
 	worldEnv,
