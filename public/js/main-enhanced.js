@@ -723,7 +723,9 @@ async function joinGameAfterConnection(gameId = null) {
 		}
 	} catch (error) {
 		console.error('Error entering world after connection:', error);
-		showError(`Failed to enter world: ${error.message || 'Unknown error'}`);
+		showError(error && error.code === 'eliminated'
+			? error.message
+			: `Failed to enter world: ${error.message || 'Unknown error'}`);
 		return false;
 	}
 }
