@@ -157,14 +157,19 @@ function createCheckService({
 			startedAt: Date.now(),
 			attempt,
 			maxAttempts: MAX_CHECK_DEFERS_PER_PIECE,
+			// (youth is judged now: a check begun on a young king that
+			// runs out just after its tenth minute still lets it flee,
+			// and it was never counted against the attacker's warnings)
+			young: captureShield.youngKingMayFlee(world, defenderId),
 		};
 		checksOf(world)[String(defenderId)] = check;
 		// A check is a strike: a sheltered attacker gives the shelter up
 		// (the defender must be free to take the checking piece).
 		captureShield.struck(world, attackerId);
 
-		const timer = setTimeout(() => expireCheck(world.id, defenderId), CHECK_DEADLINE_MS);
+		const timer = setTimeout(() => expireCheckOf(world.id, check), CHECK_DEADLINE_MS);
 		timers.set(String(defenderId), timer);
+		ensureSweep();
 
 		try {
 			io.to(world.id).emit('chess_check', { ...check });
@@ -190,6 +195,67 @@ function createCheckService({
 
 		console.log(`[Check] ${attackerId} threatens ${defenderId}'s king — ${CHECK_DEADLINE_MS}ms to escape.`);
 		return check;
+	}
+
+	/**
+	 * The deadline of `check`, under whatever defender id it is filed
+	 * now: signing in re-keys a guest's records (World.reassignPlayerId)
+	 * while a check may be running.
+	 */
+	function expireCheckOf(worldId, check) {
+		const world = World.getWorld();
+		if (!world || world.id !== worldId) return;
+		const entry = Object.entries(checksOf(world)).find(([, c]) => c === check);
+		if (!entry) return; // (answered or cancelled already; a later check has its own timer)
+		const defenderId = entry[0];
+		if (String(check.defenderId) !== String(defenderId)) check.defenderId = defenderId;
+		timers.delete(String(defenderId));
+		expireCheck(worldId, defenderId);
+	}
+
+	/**
+	 * Why an open check no longer stands, or null when it does: the
+	 * checking piece is gone or has changed hands, its owner has fallen,
+	 * or the king is gone. Nothing else cancels a check when that
+	 * happens, and a check left open blocks the defender's drops and
+	 * leaves the CHECK! banner up for the rest of its 20 s.
+	 */
+	function staleReason(world, check) {
+		const list = world.chessPieces || [];
+		const attacker = list.find(p => p && String(p.id) === String(check.attackerPieceId));
+		if (!attacker || !attacker.position || String(attacker.player) !== String(check.attackerId)) return 'attacker_gone';
+		const attackerRecord = world.players ? world.players[String(check.attackerId)] : null;
+		if (!attackerRecord || attackerRecord.eliminated) return 'attacker_gone';
+		const king = list.find(p => p && String(p.id) === String(check.kingPieceId));
+		if (!king || !king.position || String(king.player) !== String(check.defenderId)) return 'threat_gone';
+		return null;
+	}
+
+	/** Cancel every open check that no longer stands. @returns {number} how many */
+	function sweepStaleChecks(world = World.getWorld()) {
+		if (!world) return 0;
+		let n = 0;
+		for (const [defenderId, check] of Object.entries(checksOf(world))) {
+			if (!check) continue;
+			if (String(check.defenderId) !== String(defenderId)) check.defenderId = defenderId;
+			const reason = staleReason(world, check);
+			if (reason && cancelCheck(world, reason, defenderId)) n++;
+		}
+		return n;
+	}
+
+	let sweepTimer = null;
+	function ensureSweep() {
+		if (sweepTimer) return;
+		sweepTimer = setInterval(() => {
+			try { sweepStaleChecks(); } catch (err) { console.warn('[Check] sweep failed:', err.message); }
+			const world = World.getWorld();
+			if (!world || allChecks(world).length === 0) {
+				clearInterval(sweepTimer);
+				sweepTimer = null;
+			}
+		}, 1000);
+		if (typeof sweepTimer.unref === 'function') sweepTimer.unref();
 	}
 
 	function clearTimer(defenderId) {
@@ -243,8 +309,7 @@ function createCheckService({
 			p => p && String(p.id) === String(snapshot.kingPieceId)
 		);
 		let stillThreatens = false;
-		if (attacker && attacker.position && king && king.position
-			&& String(king.player) === String(snapshot.defenderId)) {
+		if (!staleReason(world, snapshot)) {
 			try {
 				// (an attack, whatever the capture rules of the moment:
 				// a pending reply or shelter doesn't lift a check)
@@ -275,7 +340,8 @@ function createCheckService({
 
 		// A young kingdom (captureShield.youngKingMayFlee): the king
 		// slips away home and the realm stands.
-		if (king && captureShield.youngKingMayFlee(world, snapshot.defenderId)
+		const youngAt = snapshot.young && Number.isFinite(Number(snapshot.startedAt)) ? Number(snapshot.startedAt) : Date.now();
+		if (king && captureShield.youngKingMayFlee(world, snapshot.defenderId, youngAt)
 			&& fleeHome(world, snapshot, king)) {
 			return;
 		}
@@ -383,9 +449,21 @@ function createCheckService({
 			squares.push({ x, z, d: Math.abs(x - home.x) + Math.abs(z - home.z) });
 		}
 		squares.sort((a, b) => a.d - b.d || a.x - b.x || a.z - b.z);
+		// (near pieces, and any rook, bishop or queen on a line with the
+		// square: those strike from across the board)
 		const REACH = 16;
 		const enemies = (world.chessPieces || []).filter(p => p && p.position && String(p.player) !== defenderId);
-		const attacked = (q) => enemies.some(p => Math.max(Math.abs(p.position.x - q.x), Math.abs(p.position.z - q.z)) <= REACH
+		const mayReach = (p, q) => {
+			const dx = Math.abs(p.position.x - q.x);
+			const dz = Math.abs(p.position.z - q.z);
+			if (Math.max(dx, dz) <= REACH) return true;
+			const type = String(p.type || '').toUpperCase();
+			const straight = dx === 0 || dz === 0;
+			const diagonal = dx === dz;
+			return (straight && (type === 'ROOK' || type === 'QUEEN'))
+				|| (diagonal && (type === 'BISHOP' || type === 'QUEEN'));
+		};
+		const attacked = (q) => enemies.some(p => mayReach(p, q)
 			&& (() => {
 				try { return gameManager.chessManager.isValidChessMove(world, p, q.x, q.z, { threatOnly: true }); }
 				catch (_e) { return false; }
@@ -421,6 +499,20 @@ function createCheckService({
 		const pos = piece.position || {};
 		const fromX = pos.x;
 		const fromZ = pos.z;
+
+		// No castling out of check (as in chess): the trial below moves
+		// only the king, so a castle that opened a line onto it passed.
+		const dxCastle = Math.abs(toX - fromX);
+		const dzCastle = Math.abs(toZ - fromZ);
+		if (String(piece.type || '').toUpperCase() === 'KING'
+			&& ((dxCastle === 2 && dzCastle === 0) || (dxCastle === 0 && dzCastle === 2))) {
+			const castle = typeof gameManager.chessManager._validateCastle === 'function'
+				? gameManager.chessManager._validateCastle(world, piece, toX, toZ)
+				: null;
+			if (!castle || castle.valid) {
+				return { ok: false, reason: 'no_castling_in_check', message: 'You cannot castle out of check.' };
+			}
+		}
 
 		// We snapshot only what we mutate so the revert is cheap.
 		const fromKey = `${fromX},${fromZ}`;
@@ -519,7 +611,8 @@ function createCheckService({
 				continue;
 			}
 			clearTimer(defenderId);
-			timers.set(String(defenderId), setTimeout(() => expireCheck(world.id, defenderId), remaining));
+			timers.set(String(defenderId), setTimeout(() => expireCheckOf(world.id, check), remaining));
+			ensureSweep();
 			console.log(`[Check] rehydrated — ${remaining}ms remaining on ${check.attackerId} → ${defenderId}.`);
 		}
 	}
@@ -528,6 +621,8 @@ function createCheckService({
 	function reset() {
 		for (const timer of timers.values()) clearTimeout(timer);
 		timers.clear();
+		if (sweepTimer) clearInterval(sweepTimer);
+		sweepTimer = null;
 	}
 
 	/**
@@ -553,6 +648,7 @@ function createCheckService({
 		canDeferCapture,
 		shouldAllowDefenderMove,
 		validateEscape,
+		sweepStaleChecks,
 		rehydrate,
 		reset,
 		CHECK_DEADLINE_MS,

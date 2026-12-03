@@ -391,6 +391,38 @@ function reassignPlayerId(oldId, newId) {
 		}
 	}
 
+	// Checks and the fair-play rules name players too: a check running
+	// while its attacker or defender signs in must follow them (it went
+	// to an id that no longer existed, or dissolved).
+	if (world.pendingChecks && typeof world.pendingChecks === 'object') {
+		for (const key of Object.keys(world.pendingChecks)) {
+			const check = world.pendingChecks[key];
+			if (!check) continue;
+			if (String(check.attackerId) === old) check.attackerId = newId;
+			if (key === old) {
+				check.defenderId = newId;
+				world.pendingChecks[next] = check;
+				delete world.pendingChecks[key];
+			}
+		}
+	}
+	for (const other of Object.values(world.players)) {
+		const due = other && other.answerDue;
+		if (due && typeof due === 'object' && Object.prototype.hasOwnProperty.call(due, old)) {
+			due[next] = due[old];
+			delete due[old];
+		}
+	}
+	if (Array.isArray(world.chessPieces)) {
+		for (const piece of world.chessPieces) {
+			const counts = piece && piece.checkAttempts;
+			if (counts && typeof counts === 'object' && Object.prototype.hasOwnProperty.call(counts, old)) {
+				counts[next] = counts[old];
+				delete counts[old];
+			}
+		}
+	}
+
 	// Disconnect bookkeeping is keyed `pid:x,z`.
 	if (world.disconnectedSince) {
 		const remapped = {};

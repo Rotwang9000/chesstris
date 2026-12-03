@@ -353,9 +353,15 @@ function createAiActions({
 		if (!check) return false;
 
 		const attackerPieceId = check.attackerPieceId;
+		// The same pieces a human may move: not one committed to a check
+		// of our own, nor a pawn frozen awaiting promotion.
+		const lockedPieceIds = new Set(checksByAttacker(world, computerId)
+			.map(c => String(c.attackerPieceId)));
 		const ownedPieces = (world.chessPieces || []).filter(piece =>
 			piece && piece.player === computerId && piece.position
 			&& Number.isFinite(piece.position.x) && Number.isFinite(piece.position.z)
+			&& !lockedPieceIds.has(String(piece.id))
+			&& !piece.awaitingPromotion
 		);
 		if (ownedPieces.length === 0) return false;
 
@@ -371,6 +377,13 @@ function createAiActions({
 		// then "capture-the-attacker" moves, then everything else.
 		const kingPieces = ownedPieces.filter(p => String(p.type || '').toUpperCase() === 'KING');
 		const attackerPiece = (world.chessPieces || []).find(p => p && String(p.id) === String(attackerPieceId));
+		// Another player's king (not the checking piece) can't be taken
+		// on the way out of check: for a human that move is a check of
+		// its own, which doesn't move the piece, so it's no escape.
+		const otherKingAt = new Set((world.chessPieces || [])
+			.filter(p => p && p.position && p.player !== computerId
+				&& String(p.type || '').toUpperCase() === 'KING' && String(p.id) !== String(attackerPieceId))
+			.map(p => `${p.position.x},${p.position.z}`));
 		const captureMoves = [];
 		const fallback = [];
 		const kingMoves = [];
@@ -378,6 +391,7 @@ function createAiActions({
 		for (const piece of ownedPieces) {
 			for (const target of existingCells) {
 				if (piece.position.x === target.x && piece.position.z === target.z) continue;
+				if (otherKingAt.has(`${target.x},${target.z}`)) continue;
 				if (!gameManager.chessManager.isValidChessMove(world, piece, target.x, target.z)) continue;
 				const candidate = { piece, target };
 				if (kingPieces.includes(piece)) kingMoves.push(candidate);

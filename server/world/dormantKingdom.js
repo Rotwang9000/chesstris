@@ -23,6 +23,7 @@ const { getLatestPlayerActionAt } = require('../utils/cooldowns');
 const { findHomeZonePosition } = require('../game/GameUtilities');
 const pieces = require('../game/pieces');
 const captureShield = require('./captureShield');
+const { KING_INITIAL_LIVES } = require('../king/kingLives');
 
 /** One day without a placement or chess move → stow. */
 const DORMANT_IDLE_MS = 24 * 60 * 60 * 1000;
@@ -233,10 +234,26 @@ function createDormantKingdomService({ gameManager, broadcaster, persistence, in
 		if (result && result.success) {
 			const until = captureShield.shelter(World.getWorld(), playerId, captureShield.SHIELD.NEW_KINGDOM_MS);
 			// (a kingdom started afresh is a young one; a relocated army is not)
-			if (mode === 'fresh') captureShield.founded(World.getWorld(), playerId);
+			if (mode === 'fresh' || result.relocateFallback) startAfresh(World.getWorld(), playerId);
 			result.shelteredMs = until ? Math.max(0, until - Date.now()) : 0;
 		}
 		return result;
+	}
+
+	/**
+	 * A brand-new kingdom for a returning ruler: young, with a full set
+	 * of king lives, and owed every check warning afresh (the old
+	 * record kept the lives it had left, and attackers that had spent
+	 * their warnings on the old king took the new one unwarned).
+	 */
+	function startAfresh(world, playerId) {
+		captureShield.founded(world, playerId);
+		const record = world && world.players ? world.players[playerId] : null;
+		if (record) record.kingLives = KING_INITIAL_LIVES;
+		for (const piece of (world && world.chessPieces) || []) {
+			const counts = piece && piece.checkAttempts;
+			if (counts && typeof counts === 'object') delete counts[String(playerId)];
+		}
 	}
 
 	function restoreKingdom(playerId, mode, playerName) {

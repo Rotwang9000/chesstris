@@ -25,6 +25,7 @@
  */
 
 const World = require('./World');
+const { checkForDefender } = require('../king/pendingChecks');
 
 const PAUSE_MAX_USES = 4;
 const PAUSE_MAX_TOTAL_MS = 60 * 60 * 1000;       // 60 minutes per session
@@ -93,6 +94,11 @@ function createPauseService({ io = null, broadcaster = null, persistence = null 
 
 		if (state.active) {
 			return { ok: true, status: buildStatus(player), alreadyPaused: true };
+		}
+		// No pausing out of a check: answer it first (a pause used to
+		// sit out the 20 s and come back with the check gone).
+		if (checkForDefender(World.getWorld(), playerId)) {
+			return { ok: false, error: 'in_check', message: 'You are in check: answer it before pausing.', status: buildStatus(player) };
 		}
 		if (state.usesRemaining <= 0) {
 			return { ok: false, error: 'pause_uses_exhausted', status: buildStatus(player) };
