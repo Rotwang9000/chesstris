@@ -1,7 +1,8 @@
 /**
- * A phone held upright: the button strip (Reset Camera, Controls, Mode,
- * Battle, Paintings) folds into a ☰ round button, which opens it as a
- * menu. Five text buttons took two rows across the top of the screen.
+ * A phone held upright, or on its side: the button strip (Reset Camera,
+ * Controls, Mode, Battle, Paintings) folds into a ☰ round button, which
+ * opens it as a menu. Five text buttons took two rows across the top of
+ * the screen.
  *
  * The round buttons (menu, sound, recent activity, view stick) sit in a
  * row under the title, and the Quick battle's sea banner goes under
@@ -18,7 +19,11 @@
  * Cost: one cheap layout read twice a second, and on resize.
  */
 
-const PHONE_UPRIGHT = '(pointer: coarse) and (orientation: portrait) and (max-width: 600px)';
+// (and, since the HUD audit of Dec 2026, a phone on its side: there the
+// round buttons stood in the bottom-right corner, under the turn buttons
+// and the piece card)
+const PHONE_UPRIGHT = '(pointer: coarse) and (orientation: portrait) and (max-width: 600px), '
+	+ '(pointer: coarse) and (orientation: landscape) and (max-height: 500px)';
 const ROUND = 44;     // .tx-round-btn on a phone
 const GAP = 8;
 
