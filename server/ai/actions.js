@@ -365,13 +365,6 @@ function createAiActions({
 		);
 		if (ownedPieces.length === 0) return false;
 
-		const cellKeys = Object.keys(world.board?.cells || {});
-		const existingCells = [];
-		for (const key of cellKeys) {
-			const [x, z] = key.split(',').map(Number);
-			if (Number.isFinite(x) && Number.isFinite(z)) existingCells.push({ x, z });
-		}
-		if (existingCells.length === 0) return false;
 
 		// Build a ranked list of move candidates: king-moves first,
 		// then "capture-the-attacker" moves, then everything else.
@@ -388,11 +381,11 @@ function createAiActions({
 		const fallback = [];
 		const kingMoves = [];
 
+		// (each piece's own moves: trying every square of the board for
+		// every piece stalled the server ~0.6 s per escape in a soak)
 		for (const piece of ownedPieces) {
-			for (const target of existingCells) {
-				if (piece.position.x === target.x && piece.position.z === target.z) continue;
+			for (const target of enumerateMovesForPiece(world, piece)) {
 				if (otherKingAt.has(`${target.x},${target.z}`)) continue;
-				if (!gameManager.chessManager.isValidChessMove(world, piece, target.x, target.z)) continue;
 				const candidate = { piece, target };
 				if (kingPieces.includes(piece)) kingMoves.push(candidate);
 				else if (attackerPiece && target.x === attackerPiece.position.x && target.z === attackerPiece.position.z) {

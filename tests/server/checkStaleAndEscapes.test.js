@@ -276,3 +276,24 @@ test('a check begun on a young king lets it flee even if the deadline falls afte
 	expect(io.emitted.some(e => e.event === 'king_fled')).toBe(true);
 	checkService.reset();
 });
+
+test('a bot in check escapes: takes the checking piece, or steps its king away', () => {
+	const { createAiActions } = R('ai', 'actions');
+	World.upsertPlayer('p2', { isComputer: true });
+	const world = World.getWorld();
+	ground(world, 'p2', -2, 4, -2, 4);
+	const p2King = place(world, 'p2-K', 'KING', 'p2', 0, 0);
+	const p1Rook = place(world, 'p1-R', 'ROOK', 'p1', 0, 4);
+	place(world, 'p2-B', 'BISHOP', 'p2', 2, 2);   // on a diagonal with the rook: it may take it
+	const { checkService, kingCaptureService } = services();
+	checkService.startCheck({ world, attackerPiece: p1Rook, kingPiece: p2King, queuedMove: { toX: 0, toZ: 0 } });
+	const ai = createAiActions({ io, gameManager, broadcaster, integrityService, spectatorRegistry: { broadcastUpdate() {} }, lineClearService: {} });
+	expect(ai.performCheckEscape('p2', checkService, kingCaptureService)).toBe(true);
+	expect(checkService.isPlayerInCheck(world, 'p2')).toBe(false);
+	const rookAlive = world.chessPieces.some(p => p.id === 'p1-R');
+	const kingMoved = p2King.position.x !== 0 || p2King.position.z !== 0;
+	expect(!rookAlive || kingMoved).toBe(true);
+	expect(chessManager.isValidChessMove(world, world.chessPieces.find(p => p.id === 'p1-R') || p1Rook,
+		p2King.position.x, p2King.position.z, { threatOnly: true }) && rookAlive).toBe(false);
+	checkService.reset();
+});

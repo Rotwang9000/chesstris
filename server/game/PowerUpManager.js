@@ -46,6 +46,7 @@ const { randomUUID: uuidv4 } = require('crypto');
 
 const World = require('../world/World');
 const pieces = require('./pieces');
+const cells = require('./cells');
 const territory = require('./territory');
 const { cellHasShip } = require('../battle/shipRules');
 const worldShips = require('../world/worldShips');
@@ -349,7 +350,11 @@ function createPowerUpManager({
 	 * placed a tetromino covering the cell — we don't double-check
 	 * here so AI and human flows can use a single helper.
 	 */
-	function tryClaimAtCell(world, playerId, x, z) {
+	/**
+	 * @param {{ x: number, z: number }} [spawnAt] where the piece appears
+	 *   (default: the orb's own square)
+	 */
+	function tryClaimAtCell(world, playerId, x, z, spawnAt = null) {
 		if (!world || !playerId) return null;
 		const cellX = normalizeCoord(x);
 		const cellZ = normalizeCoord(z);
@@ -385,8 +390,8 @@ function createPowerUpManager({
 		const piece = pieces.addPiece(world, {
 			type: orb.pieceType,
 			player: playerId,
-			x: cellX,
-			z: cellZ,
+			x: spawnAt ? spawnAt.x : cellX,
+			z: spawnAt ? spawnAt.z : cellZ,
 			reason: 'powerup',
 			activityLog,
 		});
@@ -563,9 +568,29 @@ function createPowerUpManager({
 			const oz = normalizeCoord(orb.z);
 			return touchKeys.has(`${ox},${oz}`);
 		});
+		// The piece appears on the orb's square when there is ground
+		// there (the drop covered it); an orb only touched from the side
+		// sits on open water, so its piece steps onto the touching square
+		// of the drop instead (it used to float on the water, where
+		// nothing ever cleared it up — 2026-12-03 soak).
+		const cellsMap = (world.board && world.board.cells) || {};
+		const hasGround = (key) => Array.isArray(cellsMap[key]) && cellsMap[key].some(i => cells.isStandableItem(i));
+		const hasPiece = (key) => Array.isArray(cellsMap[key]) && cellsMap[key].some(i => i && i.type === 'chess');
+		const placedKeys = placedCells.filter(Boolean)
+			.map(c => ({ x: normalizeCoord(c.x), z: normalizeCoord(c.z) }))
+			.filter(c => Number.isFinite(c.x) && Number.isFinite(c.z));
 		const claimed = [];
 		for (const orb of candidates) {
-			const outcome = tryClaimAtCell(world, playerId, orb.x, orb.z);
+			const ox = normalizeCoord(orb.x);
+			const oz = normalizeCoord(orb.z);
+			let spawnAt = null;
+			// (a longship orb is meant to be claimed on the water)
+			if (String(orb.pieceType).toUpperCase() !== 'SHIP' && !hasGround(`${ox},${oz}`)) {
+				spawnAt = placedKeys.find(c => Math.abs(c.x - ox) + Math.abs(c.z - oz) === 1
+					&& hasGround(`${c.x},${c.z}`) && !hasPiece(`${c.x},${c.z}`)) || null;
+				if (!spawnAt) continue;   // (nowhere to stand: the orb waits)
+			}
+			const outcome = tryClaimAtCell(world, playerId, orb.x, orb.z, spawnAt);
 			if (outcome && outcome.piece) claimed.push(outcome);
 		}
 		return claimed;

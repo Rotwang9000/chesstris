@@ -665,7 +665,11 @@ function registerChessHandlers(socket, ctx) {
 				note: shipPlan ? shipPlan.kind : null,
 				loud: !!(shipPlan && shipPlan.world) || !!piece.raid,
 			});
-			world.chessPieces[pieceIndex] = piece;
+			// (no writing `piece` back by index: it is the list's own
+			// object, and a capture has spliced the list since the index
+			// was taken — taking a piece listed earlier overwrote the
+			// NEXT piece with a copy of the mover: a vanished bishop, a
+			// duplicate knight, a lost king. Found by a soak, 2026-12-03.)
 
 			// A capture or territory transfer may strand the previous owner's
 			// territory; let the integrity service decide whether anything
