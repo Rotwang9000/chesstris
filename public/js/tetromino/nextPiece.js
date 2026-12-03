@@ -265,9 +265,11 @@ function showOneTimeTip(storageKey, messageHtml, dismissKeys = [], lingerMs = 10
 		animation: 'tetches-fade-in 280ms ease-out',
 	});
 	let timer = null;
+	let reflow = null;
 	const dismiss = () => {
 		if (dismissActiveTip === dismiss) dismissActiveTip = null;
 		clearTimeout(timer);
+		clearInterval(reflow);
 		try { if (window.localStorage) window.localStorage.setItem(storageKey, '1'); } catch (_) {}
 		banner.style.transition = 'opacity 250ms ease';
 		banner.style.opacity = '0';
@@ -283,6 +285,13 @@ function showOneTimeTip(storageKey, messageHtml, dismissKeys = [], lingerMs = 10
 	document.body.appendChild(banner);
 	placeTip(banner);
 	keepTipClear(banner);
+	// The HUD can grow under a tip still up (Detonate joins the stack
+	// under Next piece, the piece card opens): it moves out of the way
+	// rather than have a button drawn over its words.
+	reflow = setInterval(() => {
+		if (!banner.isConnected) { clearInterval(reflow); return; }
+		try { placeTip(banner); keepTipClear(banner); } catch (_) { /* best-effort */ }
+	}, 400);
 	dismissActiveTip = dismiss;
 	timer = setTimeout(dismiss, lingerMs);
 	return true;
