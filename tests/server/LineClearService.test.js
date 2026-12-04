@@ -124,6 +124,41 @@ describe('LineClearService', () => {
 		expect(broadcasts).toHaveLength(1);
 	});
 
+	test('a second cascade waits for the first: the same lines never flash twice', async () => {
+		// (2026-12-03 soak: a drop during another cascade's flash flashed
+		// the same cells again and cleared them under the wrong name)
+		jest.useFakeTimers();
+		try {
+			const { ioMock, emissions } = makeIoMock();
+			const service = createLineClearService({
+				io: ioMock,
+				gameManager: makeGameManager(boardManager),
+				broadcaster: makeBroadcasterMock([]),
+				integrityService: makeIntegrityMock(),
+				persistence: makePersistenceMock(),
+			});
+			for (let x = 0; x < 8; x++) {
+				boardManager.setCell(game.board, x, 7, [{ type: 'tetromino', player: 'p1' }]);
+			}
+			const first = service.runCascade({ world: game, playerId: 'p1' });
+			const second = service.runCascade({ world: game, playerId: 'p2' });
+			for (let i = 0; i < 10; i++) {
+				await Promise.resolve();
+				jest.advanceTimersByTime(800);
+			}
+			const [a, b] = await Promise.all([first, second]);
+			const flashes = emissions.filter(e => e.event === 'cells_clearing');
+			expect(flashes).toHaveLength(1);
+			expect(flashes[0].payload.playerId).toBe('p1');
+			expect(a.rows).toEqual([7]);
+			expect(b.rows).toEqual([]);
+			const cleared = emissions.filter(e => e.event === 'row_cleared');
+			expect(cleared.map(e => e.payload.playerId)).toEqual(['p1']);
+		} finally {
+			jest.useRealTimers();
+		}
+	});
+
 	test('runCascade is a no-op when no lines are clearable', async () => {
 		const { ioMock, emissions } = makeIoMock();
 		const broadcasts = [];

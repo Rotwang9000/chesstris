@@ -176,6 +176,13 @@ describe('AI hunt strategy', () => {
 		expect(ai.wouldClearUnderOwnKing(world, 'ai', dot, 7, 0)).toBe(true);   // fills the gap: the row clears
 		expect(ai.wouldClearUnderOwnKing(world, 'ai', dot, 7, 1)).toBe(false);  // elsewhere
 		expect(JSON.stringify(world.board.cells)).toBe(before);                 // the probe left no trace
+		// a line two rows off clears too near: the cells slide toward the
+		// king and the next line of the cascade runs under it
+		for (let x = 0; x < 7; x++) world.board.cells[`${x},2`] = [{ type: 'tetromino', player: 'ai' }];
+		expect(ai.wouldClearUnderOwnKing(world, 'ai', dot, 7, 2)).toBe(true);
+		for (let x = 0; x < 7; x++) world.board.cells[`${x},5`] = [{ type: 'tetromino', player: 'ai' }];
+		expect(ai.wouldClearUnderOwnKing(world, 'ai', dot, 7, 5)).toBe(false);  // far enough away
+		for (let x = 0; x < 7; x++) { delete world.board.cells[`${x},2`]; delete world.board.cells[`${x},5`]; }
 		world.board.cells['3,0'].unshift({ type: 'home', player: 'ai' });       // a king at home is safe
 		expect(ai.wouldClearUnderOwnKing(world, 'ai', dot, 7, 0)).toBe(false);
 	});

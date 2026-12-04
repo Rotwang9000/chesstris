@@ -103,7 +103,25 @@ function createLineClearService({ io, gameManager, broadcaster, integrityService
 	 * @param {{ world: Object, playerId: string, animate?: boolean }} opts
 	 * @returns {Promise<{ rows: number[], cols: number[], iterations: number }>}
 	 */
-	async function runCascade({ world, playerId, animate = true }) {
+	// One cascade at a time per world: two running at once (a second
+	// drop during the first's 700 ms flash) flashed the same lines
+	// twice, and the second cleared what the first had flashed, under
+	// the wrong player's name (2026-12-03 soak). A later cascade waits
+	// for the one before it.
+	const cascadeTails = new Map();   // worldId -> Promise
+
+	function runCascade(opts) {
+		const world = opts && opts.world;
+		const worldId = world && world.id ? world.id : World.getWorldId();
+		const before = cascadeTails.get(worldId) || Promise.resolve();
+		const run = before.then(() => runCascadeNow(opts));
+		const tail = run.catch(() => {});
+		cascadeTails.set(worldId, tail);
+		tail.then(() => { if (cascadeTails.get(worldId) === tail) cascadeTails.delete(worldId); });
+		return run;
+	}
+
+	async function runCascadeNow({ world, playerId, animate = true }) {
 		const allRows = [];
 		const allCols = [];
 		const allSettleOutcomes = [];
