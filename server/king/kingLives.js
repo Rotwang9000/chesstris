@@ -185,6 +185,18 @@ function respawnKing({ world, player, playerId, piece }) {
 	piece.lastRespawnReason = piece.lastRespawnReason || null;
 
 	const key = `${target.x},${target.z}`;
+	// (the last-resort fallback can land on a piece: it is knocked off,
+	// properly — it used to lose its marker but stay in play, two pieces
+	// on one square. Never another king: that one stays, warned about.)
+	for (const other of (world.chessPieces || []).slice()) {
+		if (!other || other === piece || !other.position) continue;
+		if (other.position.x !== target.x || other.position.z !== target.z) continue;
+		if (String(other.type || '').toUpperCase() === 'KING') {
+			console.warn(`[KingLives] ${playerId}'s king respawned onto ${other.player}'s king at (${key}).`);
+			continue;
+		}
+		pieces.removePiece(world, other, { reason: pieces.REMOVAL_REASONS.KNOCKED_OFF, note: 'king respawned here' });
+	}
 	const existing = Array.isArray(world.board.cells[key])
 		? world.board.cells[key].slice()
 		: [];

@@ -112,7 +112,7 @@ function createKingDetonationService({ io, gameManager, broadcaster, integritySe
 	if (!persistence) throw new Error('createKingDetonationService: persistence required');
 
 	function recordCollateralPieceLosses(world, playerId, exceptKingId) {
-		if (!activityLog) return;
+		// (the pieces go whether or not there is a log to record it in)
 		if (!world || !Array.isArray(world.chessPieces)) return;
 		const others = world.chessPieces.filter(
 			p => p && String(p.player) === String(playerId) && String(p.id) !== String(exceptKingId)
