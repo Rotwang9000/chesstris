@@ -122,6 +122,22 @@ describe('PowerUpManager', () => {
 		expect(claims[0].orb.id).toBe('orb-adjacent');
 		expect(claims[0].piece.type).toBe('KNIGHT');
 		expect(world.powerUps).toHaveLength(0);
+		// (the orb sat on open water: its piece stands on the touching
+		// square of the drop, not afloat — 2026-12-03 soak)
+		expect(claims[0].piece.position).toEqual({ x: 5, z: 5 });
+		expect(world.board.cells['6,5']).toBeUndefined();
+	});
+
+	test('an orb touched only from squares already occupied waits for a drop with room', () => {
+		seedWorld();
+		const manager = createPowerUpManager({
+			io: makeIo(), broadcaster: makeBroadcaster(), persistence: makePersistence(),
+		});
+		const world = World.getWorld();
+		world.board.cells['5,5'] = [{ type: 'tetromino', player: 'p2' }, { type: 'chess', player: 'p2', pieceId: 'x' }];
+		world.powerUps.push({ id: 'orb-wait', x: 6, z: 5, pieceType: 'PAWN', spawnedAt: Date.now() });
+		expect(manager.claimAcrossPlacement(world, 'p2', [{ x: 5, z: 5 }])).toEqual([]);
+		expect(world.powerUps.map(o => o.id)).toEqual(['orb-wait']);
 	});
 
 	test('an orb a longship has sailed onto stays put: nothing spawns aboard', () => {
@@ -133,6 +149,7 @@ describe('PowerUpManager', () => {
 		world.board.cells['6,5'] = [{
 			type: 'ship', shipId: 'b-ship-1', player: 'p1', battleId: 'b', homeSeatId: 'p1', readyAt: 0,
 		}];
+		world.board.cells['5,5'] = [{ type: 'tetromino', player: 'p2' }];   // the drop
 		world.powerUps.push({ id: 'orb-under-ship', x: 6, z: 5, pieceType: 'PAWN', spawnedAt: Date.now() });
 		const before = world.chessPieces.length;
 
@@ -167,6 +184,7 @@ describe('PowerUpManager', () => {
 		});
 
 		const initialPieceCount = world.chessPieces.length;
+		for (const x of [4, 5, 6]) world.board.cells[`${x},5`] = [{ type: 'tetromino', player: 'p2' }];   // the drop
 
 		const claims = manager.claimAcrossPlacement(world, 'p2', [
 			{ x: 4, z: 5 },

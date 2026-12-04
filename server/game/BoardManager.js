@@ -1280,7 +1280,11 @@ class BoardManager {
 				if (!pieceKey) continue;
 				const dest = successfulMoves.get(pieceKey);
 				if (!dest) continue;
-				const before = { x: piece.position.x, z: piece.position.z };
+				// (from the square it started on: a marker holding the
+				// piece itself has already moved it in the loop above,
+				// and the audit then saw no move at all)
+				const [bx, bz] = pieceKey.split(',').map(Number);
+				const before = { x: bx, z: bz };
 				piece.position.x = dest.x;
 				piece.position.z = dest.z;
 				moveAudit.gravity(piece, before, dest);
