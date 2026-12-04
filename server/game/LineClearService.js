@@ -113,8 +113,10 @@ function createLineClearService({ io, gameManager, broadcaster, integrityService
 	function runCascade(opts) {
 		const world = opts && opts.world;
 		const worldId = world && world.id ? world.id : World.getWorldId();
-		const before = cascadeTails.get(worldId) || Promise.resolve();
-		const run = before.then(() => runCascadeNow(opts));
+		const before = cascadeTails.get(worldId);
+		// (nothing running: start at once, as before — only a cascade
+		// that would overlap waits its turn)
+		const run = before ? before.then(() => runCascadeNow(opts)) : runCascadeNow(opts);
 		const tail = run.catch(() => {});
 		cascadeTails.set(worldId, tail);
 		tail.then(() => { if (cascadeTails.get(worldId) === tail) cascadeTails.delete(worldId); });
