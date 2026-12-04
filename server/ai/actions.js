@@ -227,7 +227,12 @@ function createAiActions({
 				if (shape[i][j]) squares.push({ x: x + j, z: z + i });
 			}
 		}
-		if (!squares.some(q => q.x === kx || q.z === kz)) return false;
+		// (lines near the king count too: cells slide toward the king
+		// after a clear, and the line they fill next — a cascade — runs
+		// under it. Overnight 2026-12-04 most bot kings still drowned
+		// that way, a clear or two after the drop.)
+		const NEAR = 2;
+		if (!squares.some(q => Math.abs(q.x - kx) <= NEAR || Math.abs(q.z - kz) <= NEAR)) return false;
 		const saved = new Map();
 		for (const q of squares) {
 			const key = `${q.x},${q.z}`;
@@ -238,7 +243,9 @@ function createAiActions({
 		let hit = false;
 		try {
 			const found = gameManager.boardManager.findClearableLines(world);
-			hit = (found.cells || []).some(c => c.x === kx && c.z === kz);
+			hit = (found.cells || []).some(c => c.x === kx && c.z === kz)
+				|| (found.rows || []).some(r => Math.abs(r - kz) <= NEAR)
+				|| (found.cols || []).some(c => Math.abs(c - kx) <= NEAR);
 		} catch (_e) {
 			hit = false;
 		} finally {

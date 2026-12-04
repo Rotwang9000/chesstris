@@ -107,6 +107,37 @@ describe('Integrity → activity log', () => {
 		});
 	});
 
+	test('a piece left on nothing but its own marker is on water too (2026-12-03 soak)', () => {
+		// Island decay strips the owner's terrain from under a visiting
+		// piece and leaves the visitor's marker: the square isn't empty,
+		// but it is open water. The piece used to float there for good.
+		const world = World.getWorld();
+		World.getOrCreatePlayer('p1');
+		world.chessPieces.push(
+			{ id: 'p1-K', type: 'KING', player: 'p1', position: { x: 0, z: 0 } },
+			{ id: 'p1-N', type: 'KNIGHT', player: 'p1', position: { x: 5, z: 5 } },
+		);
+		world.board.cells['0,0'] = [
+			{ type: 'home', player: 'p1' },
+			{ type: 'chess', player: 'p1', pieceId: 'p1-K', pieceType: 'king' },
+		];
+		world.board.cells['5,5'] = [{ type: 'chess', player: 'p1', pieceId: 'p1-N', pieceType: 'knight' }];
+		const activityLog = buildActivityLogStub();
+		const service = createIntegrityService({
+			gameManager: buildGameManagerStub(),
+			broadcaster: buildBroadcasterStub(),
+			persistence: buildPersistenceStub(),
+			activityLog,
+		});
+		service.runIslandIntegrityPass({ emitAnimation: false });
+		const knight = world.chessPieces.find(p => p.id === 'p1-N');
+		expect(Number.isFinite(knight.unsupportedSince)).toBe(true);   // the grace clock starts
+		knight.unsupportedSince = Date.now() - (60 * 1000);
+		service.runIslandIntegrityPass({ emitAnimation: false });
+		expect(world.chessPieces.find(p => p.id === 'p1-N')).toBeUndefined();
+		expect(activityLog._events.filter(e => e.type === 'chess_piece_lost')).toHaveLength(1);
+	});
+
 	test('clears the no-support grace once the cell reappears', () => {
 		const world = World.getWorld();
 		World.getOrCreatePlayer('p1');

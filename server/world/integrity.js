@@ -17,6 +17,7 @@
 
 const World = require('../world/World');
 const pieces = require('../game/pieces');
+const cells = require('../game/cells');
 
 // Grace before a non-king piece that has lost its supporting cell ENTIRELY
 // (no cell at all under it — not merely a disconnected island) is removed.
@@ -162,7 +163,11 @@ function createIntegrityService({ gameManager, broadcaster, persistence, activit
 
 			const key = `${pos.x},${pos.z}`;
 			const cellContents = boardCells[key];
-			const cellExists = Array.isArray(cellContents) && cellContents.length > 0;
+			// (real ground: a square holding only chess / centre / special
+			// markers is open water — island decay strips the owner's
+			// terrain from under a visiting piece and leaves its marker,
+			// and the piece used to float there indefinitely; 2026-12-03 soak)
+			const cellExists = Array.isArray(cellContents) && cellContents.some(cells.isStandableItem);
 
 			// The piece has SOME cell beneath it again — clear any pending
 			// no-support grace timer so a piece that briefly lost its
@@ -180,7 +185,12 @@ function createIntegrityService({ gameManager, broadcaster, persistence, activit
 
 			if (!cellExists) {
 				if (isKing) {
+					// (keep whatever else is on the square; only this
+					// king's own marker is rebuilt)
+					const others = (Array.isArray(cellContents) ? cellContents : []).filter(item =>
+						!(item && item.type === 'chess' && String(item.pieceId || item?.chessPiece?.id) === String(piece.id)));
 					boardCells[key] = [
+						...others,
 						{
 							type: 'tetromino',
 							pieceType: 'king_anchor',
