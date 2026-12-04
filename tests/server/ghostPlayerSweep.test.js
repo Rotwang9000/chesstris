@@ -190,6 +190,44 @@ describe('GhostPlayerSweep', () => {
 		expect(world.players.p1).toBeDefined();
 	});
 
+	test('a visitor still on the welcome screen is never flagged; once gone, the empty record goes', () => {
+		// (2026-12-04: the record is made on connect, before PLAY; after a
+		// minute reading the welcome screen the join was refused with
+		// "Your kingdom has fallen")
+		const world = seed();
+		world.players.p2.lastActiveAt = 1_000_000;
+		const fakeSocket = { id: 'sock-v', emit() {} };
+		Sessions.bind(fakeSocket, 'p2');
+		const lifecycle = makeLifecycle();
+		const sweep = createGhostPlayerSweepService({
+			broadcaster: makeBroadcaster(),
+			persistence: makePersistence(),
+			lifecycleService: lifecycle,
+		});
+		const t0 = 1_000_000;
+		for (const dt of [0, NO_PIECES_GRACE_MS / 2, NO_PIECES_GRACE_MS + 1, 5 * NO_PIECES_GRACE_MS]) {
+			expect(sweep.tick({ now: t0 + dt }).flagged).not.toContain('p2');
+		}
+		expect(world.players.p2.eliminated).toBeFalsy();
+		expect(lifecycle.removed).not.toContain('p2');
+
+		Sessions.clearAll();   // they leave without playing
+		sweep.tick({ now: t0 + 5 * NO_PIECES_GRACE_MS + REMOVAL_GRACE_MS });
+		expect(lifecycle.removed).toContain('p2');
+	});
+
+	test('a human who entered the world (has a home zone) and lost every piece is still flagged', () => {
+		const world = seed();
+		world.homeZones = { p2: { x: 0, z: 0, width: 8, height: 2 } };
+		const sweep = createGhostPlayerSweepService({
+			broadcaster: makeBroadcaster(),
+			persistence: makePersistence(),
+			lifecycleService: makeLifecycle(),
+		});
+		sweep.tick({ now: 1_000_000 });
+		expect(sweep.tick({ now: 1_000_000 + NO_PIECES_GRACE_MS + 1 }).flagged).toContain('p2');
+	});
+
 	test('battle-only real players (activeBattleId) are never flagged despite 0 pieces', () => {
 		const world = seed();
 		// p1 sits in a battle lobby / arena via their seat — their REAL

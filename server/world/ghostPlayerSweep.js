@@ -96,6 +96,26 @@ function createGhostPlayerSweepService({
 			const isOnline = Sessions.isOnline(pidStr);
 			const isAi = !!player.isComputer;
 
+			// A visitor who has never entered the world (still on the
+			// welcome screen: the record is made on connect, before PLAY)
+			// has no pieces by design. Flagging them eliminated after 60 s
+			// refused their join with "Your kingdom has fallen" (2026-12-04
+			// client hunt). Leave them be while they're here; once gone,
+			// their empty record is simply removed.
+			if (!isAi && !player.eliminated && !hasPieces && !(world.homeZones && world.homeZones[pidStr])) {
+				firstSeenEmpty.delete(pidStr);
+				const lastSeen = Number(player.lastActiveAt) || Number(player.lastDisconnectAt) || 0;
+				if (!isOnline && now - lastSeen >= REMOVAL_GRACE_MS) {
+					try {
+						lifecycleService.removePlayerCompletely(pidStr);
+						removed.push(pidStr);
+					} catch (err) {
+						console.warn(`[GhostSweep] Failed to remove visitor ${pidStr}:`, err.message);
+					}
+				}
+				continue;
+			}
+
 			if (player.eliminated) {
 				if (hasPieces) {
 					eliminatedSince.delete(pidStr);

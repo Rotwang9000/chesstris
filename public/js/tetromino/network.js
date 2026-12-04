@@ -108,10 +108,14 @@ async function ensureConnectedAndSend(serverData) {
 			};
 		}
 
-		const isNetworkError = error.message?.includes('connect')
+		// The server answered (its reply is in details): a refusal, never a
+		// network error — "No connected path to your king" contains
+		// 'connect'.
+		const answered = !!(error && error.details && error.reason !== 'network_error');
+		const isNetworkError = !answered && (error.message?.includes('connect')
 			|| error.message?.includes('network')
 			|| error.message?.includes('timeout')
-			|| !NetworkManager.isConnected();
+			|| !NetworkManager.isConnected());
 
 		if (isNetworkError) {
 			return {
@@ -208,6 +212,11 @@ function handleRowCleared(data, gameState) {
 
 function handleTetrominoFailed(data, gameState) {
 	console.log('Tetromino placement failed:', data);
+	// Our own drop is waiting on its reply, which carries the same
+	// refusal and is handled there (movementQueue). Handling the event
+	// too exploded the replacement piece and drew a second one for a
+	// single refused drop (2026-12-04 client hunt).
+	if (gameState && gameState.isSubmittingTetrominoPlacement) return;
 	const reason = data?.reason || '';
 	let failureMessage = data?.message || 'Placement failed - tetromino exploded.';
 	let effect = 'EXPLODE';

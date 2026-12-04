@@ -760,8 +760,21 @@ export async function sailTo(x, z) {
 
 // ── HUD button ───────────────────────────────────────────────────────────────
 
+/**
+ * Does the local player have a kingdom on the board yet? Before PLAY
+ * (and after a fall) there is no longship to speak of: the button said
+ * "No longship" over the welcome screen and, on a phone held sideways,
+ * sat on top of PLAY NOW (2026-12-04 client hunt).
+ */
+export function hasKingdom(gameState) {
+	const me = mySeat(gameState);
+	if (me == null) return false;
+	return (gameState?.chessPieces || []).some(p => p && String(p.player) === String(me)
+		&& String(p.type || '').toUpperCase() === 'KING');
+}
+
 function buttonState(gameState) {
-	const active = shipRulesActive(gameState);
+	const active = shipRulesActive(gameState) && hasKingdom(gameState);
 	const where = gameState?.activeBattle ? gameState.activeBattle.id : 'world';
 	if (active && fleetMemoBattle !== where) {
 		fleetMemo = null;
