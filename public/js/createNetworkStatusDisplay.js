@@ -7,6 +7,12 @@ import * as NetworkManager from './utils/networkManager.js';
 const STATUS_POLL_INTERVAL_MS = 5000;
 
 export function createNetworkStatusDisplay() {
+	// Once only: it was called from both main-enhanced.js and
+	// enhanced-gameCore.js, which made two pills with one id, two sets of
+	// listeners and two 5 s polls (2026-12-04 client hunt).
+	const existing = document.getElementById('network-status');
+	if (existing) return existing;
+
 	// Create the network status element with Russian-style design
 	const networkStatusElement = document.createElement('div');
 	networkStatusElement.id = 'network-status';

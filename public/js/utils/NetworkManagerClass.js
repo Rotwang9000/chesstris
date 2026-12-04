@@ -915,6 +915,17 @@ export default class NetworkManager {
 			if (error && error.reason === 'rate_limited') {
 				return Promise.reject(error);
 			}
+			// The server answered and said no: keep its reason and message
+			// (e.g. no_path_to_king). Re-labelled 'network_error', every
+			// refusal read "Placement rejected - tetromino exploded."
+			if (error && error.details && error.reason && error.reason !== 'network_error') {
+				return Promise.reject({
+					message: error.details.message || error.message,
+					reason: error.reason,
+					details: error.details,
+					error,
+				});
+			}
 			
 			// Check if this is a validation error (placement rule violation) or a network error
 			if (error.message && (

@@ -182,6 +182,59 @@ function copyInputFieldValue(inputId, button, successText = 'Copied!') {
 /**
  * Create the unified player bar that slides out from the right
  */
+/**
+ * The sidebar footer: who you are playing as, Change Name, Pause,
+ * auto-pause, Exit Game. Built once there is a player. The bar is made
+ * at page load, before a first-time visitor has a name or id, and was
+ * never rebuilt, so a new player's first session had no Pause or Exit
+ * and auto-pause never started (2026-12-04 client hunt).
+ */
+function ensurePlayerFooter(gameState) {
+	const playerBar = document.getElementById('unified-player-bar');
+	if (!playerBar || document.getElementById('unified-player-footer')) return false;
+	const localPlayerId = getLocalPlayerId(gameState);
+	const footer = document.createElement('div');
+	footer.id = 'unified-player-footer';
+	Object.assign(footer.style, {
+		borderTop: '1px solid #ffcc00',
+		padding: '15px',
+		marginTop: 'auto'
+	});
+	
+	const playerName = resolveLocalDisplayName(gameState, localPlayerId);
+	
+	footer.innerHTML = `
+		<div style="font-size: 14px; color: #ffcc00;">You are playing as:</div>
+		<div style="margin-top: 5px; font-weight: bold;">${escapeText(playerName)}</div>
+		<button id="change-player-name" style="margin-top: 10px; padding: 5px; background: #333; color: #ffcc00; border: 1px solid #ffcc00; border-radius: 3px; cursor: pointer; font-size: 12px; width: 100%;">
+			Change Name
+		</button>
+		<button id="pause-player-btn" title="Pause your zone and pieces — uncapturable while paused. Limited uses per session." style="margin-top: 8px; padding: 5px; background: #224; color: #cef; border: 1px solid #66f; border-radius: 3px; cursor: pointer; font-size: 12px; width: 100%;">
+			⏸ Pause
+		</button>
+		<div id="pause-player-meta" style="margin-top: 4px; font-size: 10px; color: #aaa; text-align: center; min-height: 12px;"></div>
+		<label id="auto-pause-toggle-label" title="When idle for 5 minutes, automatically use one pause to protect your board. Uses one of your limited pauses." style="margin-top: 6px; display: flex; align-items: center; gap: 6px; font-size: 10px; color: #9cf; cursor: pointer; user-select: none;">
+			<input type="checkbox" id="auto-pause-toggle" style="cursor: pointer;" />
+			<span>Auto-pause when idle (5 min)</span>
+		</label>
+		<label id="camera-controls-toggle-label" title="Move pieces relative to the camera view — Left always nudges the piece left on screen, whichever way you've spun the board. Off by default." style="margin-top: 4px; display: flex; align-items: center; gap: 6px; font-size: 10px; color: #9cf; cursor: pointer; user-select: none;">
+			<input type="checkbox" id="camera-controls-toggle" style="cursor: pointer;" />
+			<span>Rotate controls with view</span>
+		</label>
+		<button id="exit-game-sidebar-btn" style="margin-top: 8px; padding: 5px; background: #600; color: #fff; border: 1px solid #f44; border-radius: 3px; cursor: pointer; font-size: 12px; width: 100%;">
+			Exit Game
+		</button>
+	`;
+	playerBar.appendChild(footer);
+	// Inline rename: a `change_name` socket message updates the record
+	// in place (the old version cleared localStorage and reloaded).
+	document.getElementById('change-player-name')?.addEventListener('click', () => {
+		promptInlineRename(playerName);
+	});
+	try { wirePauseButton(); } catch (_e) { /* pause UI is non-critical */ }
+	return true;
+}
+
 export function createUnifiedPlayerBar(gameState) {
 	// First, check if it already exists
 	let playerBar = document.getElementById('unified-player-bar');
@@ -396,42 +449,9 @@ export function createUnifiedPlayerBar(gameState) {
 	`;
 	playerBar.appendChild(controlsHelp);
 	
-	// Create footer with player info if available
+	// Footer with player info, once there is a player (see ensurePlayerFooter)
 	const localPlayerId = getLocalPlayerId(gameState);
-	if (localPlayerId || localStorage.getItem('playerName')) {
-		const footer = document.createElement('div');
-		Object.assign(footer.style, {
-			borderTop: '1px solid #ffcc00',
-			padding: '15px',
-			marginTop: 'auto'
-		});
-		
-		const playerName = resolveLocalDisplayName(gameState, localPlayerId);
-		
-		footer.innerHTML = `
-			<div style="font-size: 14px; color: #ffcc00;">You are playing as:</div>
-			<div style="margin-top: 5px; font-weight: bold;">${escapeText(playerName)}</div>
-			<button id="change-player-name" style="margin-top: 10px; padding: 5px; background: #333; color: #ffcc00; border: 1px solid #ffcc00; border-radius: 3px; cursor: pointer; font-size: 12px; width: 100%;">
-				Change Name
-			</button>
-			<button id="pause-player-btn" title="Pause your zone and pieces — uncapturable while paused. Limited uses per session." style="margin-top: 8px; padding: 5px; background: #224; color: #cef; border: 1px solid #66f; border-radius: 3px; cursor: pointer; font-size: 12px; width: 100%;">
-				⏸ Pause
-			</button>
-			<div id="pause-player-meta" style="margin-top: 4px; font-size: 10px; color: #aaa; text-align: center; min-height: 12px;"></div>
-			<label id="auto-pause-toggle-label" title="When idle for 5 minutes, automatically use one pause to protect your board. Uses one of your limited pauses." style="margin-top: 6px; display: flex; align-items: center; gap: 6px; font-size: 10px; color: #9cf; cursor: pointer; user-select: none;">
-				<input type="checkbox" id="auto-pause-toggle" style="cursor: pointer;" />
-				<span>Auto-pause when idle (5 min)</span>
-			</label>
-			<label id="camera-controls-toggle-label" title="Move pieces relative to the camera view — Left always nudges the piece left on screen, whichever way you've spun the board. Off by default." style="margin-top: 4px; display: flex; align-items: center; gap: 6px; font-size: 10px; color: #9cf; cursor: pointer; user-select: none;">
-				<input type="checkbox" id="camera-controls-toggle" style="cursor: pointer;" />
-				<span>Rotate controls with view</span>
-			</label>
-			<button id="exit-game-sidebar-btn" style="margin-top: 8px; padding: 5px; background: #600; color: #fff; border: 1px solid #f44; border-radius: 3px; cursor: pointer; font-size: 12px; width: 100%;">
-				Exit Game
-			</button>
-		`;
-		playerBar.appendChild(footer);
-	}
+	const footerNow = !!(localPlayerId || localStorage.getItem('playerName'));
 	
 	// Add to document FIRST. Any subsequent `document.getElementById`
 	// lookups need the bar to be in the document tree, otherwise the
@@ -440,19 +460,7 @@ export function createUnifiedPlayerBar(gameState) {
 	// shipped as a no-op).
 	document.body.appendChild(playerBar);
 
-	if (localPlayerId || localStorage.getItem('playerName')) {
-		// Inline rename. The previous version cleared localStorage and
-		// reloaded the page — which kicked the user out of the game,
-		// raced the dev-mode auto-init, and routinely landed them
-		// back as "Guest" or "DevPlayer_xxx". Sending a `change_name`
-		// socket message lets the server update the existing record
-		// in-place.
-		const playerName = resolveLocalDisplayName(gameState, localPlayerId);
-		document.getElementById('change-player-name')?.addEventListener('click', () => {
-			promptInlineRename(playerName);
-		});
-		try { wirePauseButton(); } catch (_e) { /* pause UI is non-critical */ }
-	}
+	if (footerNow) ensurePlayerFooter(gameState);
 	
 	const worldCopyButton = document.getElementById('sidebar-copy-world-id');
 	if (worldCopyButton) {
@@ -1340,6 +1348,8 @@ export function updateUnifiedPlayerBar(gameState) {
 		playerBar = createUnifiedPlayerBar(gameState);
 		return;
 	}
+	// (a first-time visitor gets their footer once they have an id)
+	if (getLocalPlayerId(gameState)) ensurePlayerFooter(gameState);
 	// A battle has no shared world: its World ID only confused.
 	const worldBlock = document.getElementById('sidebar-world-block');
 	if (worldBlock) worldBlock.style.display = gameState.activeBattle ? 'none' : '';
