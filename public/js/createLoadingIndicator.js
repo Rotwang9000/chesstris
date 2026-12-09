@@ -339,6 +339,13 @@ export function updateNetworkStatus(status) {
 	const networkStatusElement = document.getElementById('network-status');
 
 	if (!networkStatusElement) return;
+	// Frozen for a server restart (js/ice/): the ice banner says it all;
+	// an "error"/"Disconnected" pill beside it reads as something broken.
+	if (status !== 'connected' && gameState?.frozen) {
+		networkStatusElement.style.display = 'none';
+		lastNetworkStatus = null;
+		return;
+	}
 	// The 5s fallback poll re-reports the same state forever — bail early
 	// so "connected" doesn't re-flash every poll.
 	if (status === lastNetworkStatus) return;
