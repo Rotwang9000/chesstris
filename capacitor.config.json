@@ -1,0 +1,8 @@
+{
+	"appId": "com.tetches.app",
+	"appName": "Tetches",
+	"webDir": "app/www",
+	"android": {
+		"allowMixedContent": false
+	}
+}

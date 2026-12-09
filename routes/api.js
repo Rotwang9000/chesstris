@@ -68,6 +68,11 @@ router.get('/', (_req, res) => {
 // not touch the persistence layer; only confirms the process is up
 // and the singleton world is initialised.
 router.get('/health', (_req, res) => {
+	// The packaged phone app (another origin: https://localhost) pings
+	// this with a no-cors fetch to learn whether online play is
+	// reachable. helmet's default `same-origin` would block even that
+	// opaque answer; the body stays unreadable to other origins.
+	res.set('Cross-Origin-Resource-Policy', 'cross-origin');
 	const w = World.getWorld();
 	if (!w) {
 		return res.status(503).json({ status: 'starting' });

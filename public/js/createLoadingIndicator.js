@@ -7,7 +7,7 @@ import { isLoggedIn as isKingdomLoggedIn, getLoggedInName as getKingdomName } fr
 import { enterBattleFlow, isBattleFirstEntry } from './battle/battleMode.js';
 import { isOffline } from './offline/offlineMode.js';
 import { isViking, switchToVikingEdition } from './edition.js';
-import { isInstalledApp, canReachServer, onlineUrl, offlineUrl } from './offline/appShell.js';
+import { isInstalledApp, isPackagedApp, canReachServer, onlineUrl, offlineUrl } from './offline/appShell.js';
 import { getSocket } from './utils/networkManager.js';
 
 /**
@@ -718,9 +718,11 @@ export function showTutorialMessage(startGameFunction, options = {}) {
 		canReachServer().then((reachable) => {
 			welcomeOnlineBtn.disabled = !reachable;
 			if (note) {
-				note.textContent = reachable
-					? 'Quick match, play friends, or build a kingdom in the shared world.'
-					: 'You\u2019re offline. Online play needs a connection.';
+				note.textContent = !reachable
+					? 'You\u2019re offline. Online play needs a connection.'
+					: isPackagedApp()
+						? 'Opens tetches.com in your browser: quick match, friends, or the shared world.'
+						: 'Quick match, play friends, or build a kingdom in the shared world.';
 			}
 		});
 		welcomeOnlineBtn.addEventListener('click', () => {
