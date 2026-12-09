@@ -141,4 +141,85 @@ describe('battle bot gameplay', () => {
 		expect(moved).toBe(true);
 		expect(world.chessPieces.some(p => p && p.id === 'victim-1')).toBe(false);
 	});
+	describe('king-pull never outranks taking a king', () => {
+		const sea = require('../../server/battle/sea');
+		let humanSeatId;
+		let setup;
+
+		// Bot king on a square the sea reaches in 25 s, with an enemy piece
+		// and two empty squares round it that the sea reaches later.
+		const stage = (victimType) => {
+			const world = World.getWorld();
+			humanSeatId = battle.seats.find(s => !s.isAi).seatId;
+			const record = world.battles[String(battle.id)];
+			expect(record.seaPlan).toBeTruthy();
+			const { centre } = record;
+			const sinkOf = (x, z) => sea.sinkAtMs(record, x, z);
+			const near = [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]];
+			let found = null;
+			expect(Number.isFinite(sinkOf(centre.x, centre.z))).toBe(true);
+			for (let dx = -6; dx <= 6 && !found; dx++) {
+				for (let dz = -6; dz <= 6 && !found; dz++) {
+					const k = { x: centre.x + dx, z: centre.z + dz };
+					const later = near.map(([ox, oz]) => ({ x: k.x + ox, z: k.z + oz }))
+						.filter(c => sinkOf(c.x, c.z) > sinkOf(k.x, k.z) + 5000);
+					if (later.length >= 3) found = { king: k, victim: later[0], free: later.slice(1, 3) };
+				}
+			}
+			expect(found).toBeTruthy();
+			world.board.cells = {};
+			world.chessPieces = [];
+			const ground = player => ({ type: 'tetromino', player, color: '#123456' });
+			const put = (at, player, extra) => {
+				world.board.cells[`${at.x},${at.z}`] = [ground(player)].concat(extra ? [extra] : []);
+			};
+			put(found.king, botSeatId, { type: 'chess', player: botSeatId, pieceId: 'bot-king', pieceType: 'KING' });
+			put(found.victim, humanSeatId, { type: 'chess', player: humanSeatId, pieceId: 'victim', pieceType: victimType });
+			found.free.forEach(at => put(at, botSeatId));
+			world.chessPieces.push(
+				{ id: 'bot-king', type: 'KING', player: botSeatId, position: { ...found.king } },
+				{ id: 'victim', type: victimType, player: humanSeatId, position: { ...found.victim } },
+			);
+			jest.spyOn(Date, 'now').mockReturnValue(sinkOf(found.king.x, found.king.z) - 25000);
+			return found;
+		};
+		const botKing = () => World.getWorld().chessPieces.find(p => p && p.id === 'bot-king');
+		const victimLeft = () => World.getWorld().chessPieces.some(p => p && p.id === 'victim');
+
+		afterEach(() => jest.restoreAllMocks());
+
+		test('a calm bot (no capture preferred this tick) still takes the enemy king', () => {
+			setup = stage('KING');
+			World.getPlayer(botSeatId).strategy = {
+				aggressiveness: 0, defensiveness: 0.5, buildSpeed: 0.5, kingProtection: 0.5,
+			};
+			// 0.99: no capture preferred, and the jitter takes the LAST
+			// entry of its window (a king-pull move before the fix).
+			jest.spyOn(Math, 'random').mockReturnValue(0.99);
+			expect(aiActions.performStrategicChessMove(botSeatId, null, null)).toBe(true);
+			expect(botKing().position).toEqual(setup.victim);
+			expect(victimLeft()).toBe(false);
+		});
+
+		test('a tick that prefers captures takes the piece before pulling the king', () => {
+			setup = stage('ROOK');
+			World.getPlayer(botSeatId).strategy = {
+				aggressiveness: 1, defensiveness: 0.5, buildSpeed: 0.5, kingProtection: 0.5,
+			};
+			jest.spyOn(Math, 'random').mockReturnValue(0.99);
+			expect(aiActions.performStrategicChessMove(botSeatId, null, null)).toBe(true);
+			expect(victimLeft()).toBe(false);
+		});
+
+		test('otherwise the king is pulled to ground the sea reaches later', () => {
+			setup = stage('ROOK');
+			World.getPlayer(botSeatId).strategy = {
+				aggressiveness: 0, defensiveness: 0.5, buildSpeed: 0.5, kingProtection: 0.5,
+			};
+			jest.spyOn(Math, 'random').mockReturnValue(0.99);
+			expect(aiActions.performStrategicChessMove(botSeatId, null, null)).toBe(true);
+			expect(victimLeft()).toBe(true);
+			expect(setup.free).toContainEqual(botKing().position);
+		});
+	});
 });

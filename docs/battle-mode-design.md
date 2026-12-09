@@ -229,7 +229,8 @@ tests in `tests/server/battleMode.test.js`. Changes made while building:
 Battles now come in two modes, chosen at creation (`mode` on
 `battle_create`; default `quick`):
 
-- **Classic**: as above, until one king is left (2 h cap).
+- **Classic**: as above, until one king is left (2 h cap). (No longer
+  offered since December 2026: see "Battle sea v2" below.)
 - **Quick**: after a 40 s calm, one sea block sets off from the ring
   wall's outer edge and glides cell by cell along a spiral to the
   centre. It goes round each band clockwise from north, then moves one
@@ -266,3 +267,67 @@ Private lobbies are never matched with strangers.
 `?play=battle` makes the welcome screen lead with battles (the
 "Tetches: Battle" itch page frames `?portal=itch&play=battle`;
 `portal/itch-battle/index.html`).
+
+## Battle sea v2: symmetric Quick, Tide, no more Classic (December 2026)
+
+The single spiral always started at north (seat 0, the host), so with
+kings that never moved the host always drowned first. New battles now
+freeze a **sea plan** when they start (`battle.seaPlan`, `v: 2`, built by
+`server/battle/seaPlan.js`; the time scale is frozen into it too):
+
+- **Quick** (kind `fronts`): one sea front per seat position, K = 2 for
+  two seats and 4 for three or four (the 3-seat pinwheel's empty
+  quadrant floods too). Every cell maps, in integer maths, to one
+  canonical cell under the K-fold rotation; canonical cells are sorted
+  like the old spiral, and all K copies of a cell sink in the same
+  millisecond, one step every `400 × K` ms. Each front starts behind an
+  army and sweeps clockwise. Kings that never moved drown together
+  (2 seats: both at 345.6 s, arena gone at 6:25; 3–4 seats: 340.8 s,
+  gone at 7:55).
+- **Tide** (kind `tide`, `mode: 'tide'`, ~20 min): after a 3 min calm
+  the whole outermost band floods at once, then the next band in, a
+  band every ~60 s, the centre at 20:00. At each flood the **sea wall**
+  moves in (`server/battle/tide.js`): the band two inside the water
+  turns into ring items (`battleRing`), so the wall is about two bands
+  thick, pieces stand on it, it never clears and it counts as own ground.
+  Home, markers, pieces and home-zone items are kept; a ship's square is
+  skipped (a water gap, never "trapped" by the wall). Bands 0–2 never
+  become wall. Placement beyond the wall is refused (`sea_wall`).
+- **Hidden: rowers shore the wall** (Viking Tide only). When a flood is
+  due the server checks once: each living seat holding a longship that
+  has sailed (`readyAt > 0`), rested 10 s, lies next to the wall and is
+  not in the flooding band holds the flood 15 s (30 s per flood, 300 s
+  per battle, so at most 25:00 + 30 s grace). `battle.tide.holds[k]`
+  moves every later flood; undecided holds count as 0, so predictions
+  are only ever early. Each decision bumps `battle.seaRev` and emits
+  `battle_sea {battleId, sea}`. Feedback is findable but not advertised:
+  the flashing band stops ("the wave pulls back"), brown braces on the
+  shored wall cells, the countdown jumps with an amber "+0:15", a
+  one-time toast to that seat's human, and "⚓ … held back the sea" on
+  the results card.
+
+**Ties**: kings with the same scheduled `outAt` share a place (`tied`,
+"=1st"); if all the last kings went together it's a draw
+(`results.tiebreak = 'drowned_together'`, the "Swept away" card).
+
+**Classic** is gone from every picker ("Longer? Play the main game.").
+`normaliseBattleMode('classic')` gives `tide` (old clients, saved
+preferences, MCP, rematches); saved classic battles keep their mode and
+never sink. Quick battles saved without a plan keep the v1 spiral.
+
+**Restarts**: on boot `init()` pauses every v2 sea by the downtime
+(`pauseSea(battle, gap)`: `seaPlan.offsetMs += min(gap, 15 min)`,
+`seaRev++`; v1 battles are left alone), so the sea doesn't catch up in
+one go. `battle.seaSunkUntil` doubles as the sea clock's last tick.
+
+**Clients**: `publicSea` v2 leaves out `cellMs`, so an old cached bundle
+switches its predictor off. The client's plan maths is generated from
+the server's (`npm run gen:sea-plan` → `public/js/battle/seaPlanClient.js`;
+`tests/ui/seaPlanParity.test.js` fails when stale). It adopts a sea only
+when its `rev` is not older, never sinks Tide cells itself, and draws K
+blocks (Quick) or the band shimmer, wall outline and braces (Tide).
+
+**Bots**: triage looks at least 45 s ahead in Tide; a king the sea
+reaches within 30 s (Quick) / 90 s (Tide), or six bot moves, is pulled
+to later ground (or a neighbour moves out of its way); bots don't build
+where the wall is about to stand.

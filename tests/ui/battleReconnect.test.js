@@ -182,4 +182,53 @@ describe('reconnecting during a battle', () => {
 		expect(gameState.activeBattle).toBeNull();
 		expect(resultsCard().dataset.outcome).toBe('victory');
 	});
+	describe('the sea across a server restart', () => {
+		const SEA = {
+			v: 2, kind: 'fronts', rev: 0, startsAt: 1_800_000_040_000, endsAt: 1_800_000_400_000,
+			outerBand: 16, fronts: [], stepMs: 800, warningMs: 5000, serverNow: 1_800_000_000_000,
+		};
+		// The restart paused the sea for the downtime: later times, new rev.
+		const PAUSED = { ...SEA, rev: 1, startsAt: SEA.startsAt + 60000, endsAt: SEA.endsAt + 60000, serverNow: SEA.serverNow + 70000 };
+
+		function bootWithSea() {
+			boot();
+			emitServerEvent('battle_started', { battle: battle({ sea: SEA }) });
+		}
+
+		test('an active battle whose resume carries a paused sea adopts it', async () => {
+			bootWithSea();
+			expect(gameState.activeBattle.sea.rev).toBe(0);
+
+			emitServerEvent('disconnect', { reason: 'transport close' });
+			expect(gameState.activeBattle.seaHeld).toBe(true);
+
+			socketResponses.battle_resume = { success: true, status: 'active', battle: battle({ sea: PAUSED }), seatId: SEAT };
+			emitServerEvent('connect', {});
+			await flush();
+			expect(gameState.activeBattle.sea.rev).toBe(1);
+			expect(gameState.activeBattle.sea.startsAt).toBe(PAUSED.startsAt);
+			// Told the sea again: it runs on.
+			expect(gameState.activeBattle.seaHeld).toBe(false);
+		});
+
+		test('an older sea in the resume answer is ignored', async () => {
+			bootWithSea();
+			emitServerEvent('battle_sea', { battleId: 'b1', sea: PAUSED });
+			expect(gameState.activeBattle.sea.rev).toBe(1);
+			socketResponses.battle_resume = { success: true, status: 'active', battle: battle({ sea: SEA }), seatId: SEAT };
+			emitServerEvent('connect', {});
+			await flush();
+			expect(gameState.activeBattle.sea.rev).toBe(1);
+		});
+
+		test('still offline: the sea stays held', async () => {
+			bootWithSea();
+			emitServerEvent('disconnect', { reason: 'transport close' });
+			mockSocket.connected = false;
+			socketResponses.battle_resume = { success: false, error: 'Server timeout' };
+			emitServerEvent('connect', {});
+			await flush();
+			expect(gameState.activeBattle.seaHeld).toBe(true);
+		});
+	});
 });

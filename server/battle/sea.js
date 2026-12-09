@@ -1,35 +1,53 @@
 /**
- * The rising sea — what makes a Quick battle end.
+ * The battle sea — what makes Quick and Tide battles end.
  *
- * After a short calm, ONE sea block sets off from the outer edge of the
- * ring wall and glides cell by cell along a spiral — round each band
- * clockwise from north, then the next band in — at a steady pace
- * (`CELL_MS` per cell) until it reaches the centre. Every cell it
- * reaches dissolves into the sea, with whatever stands on it (blocks,
- * chess pieces, a king). The last king above water wins.
+ * New battles freeze a plan when they start (`battle.seaPlan`, v2; the
+ * maths lives in seaPlan.js):
  *
- * Each cell's sink time is a pure function of the battle's start time
- * and the cell's place on the spiral, so the server, the client's
- * warnings and the bots all agree.
+ *   • Quick ('fronts'): one sea front per seat position sets off from
+ *     the outer edge of the ring wall after a 40 s calm, each behind one
+ *     army, and sweeps clockwise round each band and inward. The fronts
+ *     are rotated copies of each other, so kings that never moved drown
+ *     in the same millisecond: a draw.
+ *   • Tide (~20 min, at most 25): after a 3 min calm the outermost band
+ *     floods, then the next one in, at a steady pace. The sea wall moves
+ *     in with it (server/battle/tide.js), and rowers shoring the wall can
+ *     hold a flood back.
+ *
+ * Quick battles started before the plan existed (no `seaPlan`) keep the
+ * original single spiral (v1, below): one sea block from north,
+ * clockwise and inward, one cell every `CELL_MS`.
+ *
+ * Every cell's sink time is a pure function of the battle (plan, holds),
+ * so the server, the client's warnings and the bots all agree.
  *
  * Classic battles have no sea (`sinkAtMs` returns Infinity).
  *
- * The client mirrors these formulas (public/js/battle/battleRules.js)
- * to draw the sea block, flash the cells about to go and refuse doomed
- * placements.
+ * The client mirrors these formulas (public/js/battle/battleRules.js and
+ * the generated public/js/battle/seaPlanClient.js) to draw the sea, flash
+ * the cells about to go and refuse doomed placements.
  */
 
 'use strict';
 
 const { BATTLE, radialBand, ringOuterRadius, playRadiusForSeats } = require('./geometry');
+const seaPlan = require('./seaPlan');
 
-const BATTLE_MODES = Object.freeze({ QUICK: 'quick', CLASSIC: 'classic' });
+const BATTLE_MODES = Object.freeze({ QUICK: 'quick', TIDE: 'tide', CLASSIC: 'classic' });
 
-// Local playtests only: BATTLE_SEA_TIME_SCALE=0.2 runs the sea 5× faster.
-const TIME_SCALE = (() => {
-	const v = Number(process.env.BATTLE_SEA_TIME_SCALE);
+/**
+ * Local playtests only: BATTLE_SEA_TIME_SCALE=0.2 runs the sea 5× faster.
+ * Read when a battle starts and frozen into its plan.
+ */
+function currentTimeScale() {
+	const v = Number(typeof process !== 'undefined' && process.env ? process.env.BATTLE_SEA_TIME_SCALE : NaN);
 	return Number.isFinite(v) && v > 0 && v <= 1 ? v : 1;
-})();
+}
+// v1 (legacy spiral) battles: read once at load, as they always were.
+const TIME_SCALE = currentTimeScale();
+
+/** Downtime pauses the sea by at most this much per restart. */
+const PAUSE_MAX_MS = 15 * 60 * 1000;
 
 const SEA = Object.freeze({
 	/** Calm before the sea starts moving. */
@@ -43,15 +61,65 @@ const SEA = Object.freeze({
 	TICK_MS: 200,
 });
 
-/** Coerce an untrusted client value to a battle mode (default quick). */
+/**
+ * Coerce an untrusted client value to a battle mode for a NEW battle
+ * (default quick). Tide replaced Classic in every picker, so 'classic'
+ * (old clients, saved preferences, MCP, a rematch of an old classic
+ * battle) becomes 'tide'. Saved battles keep the mode they were stored
+ * with: this only runs at creation.
+ */
 function normaliseBattleMode(value) {
 	const v = String(value || '').trim().toLowerCase();
-	return v === BATTLE_MODES.CLASSIC ? BATTLE_MODES.CLASSIC : BATTLE_MODES.QUICK;
+	if (v === BATTLE_MODES.TIDE || v === BATTLE_MODES.CLASSIC) return BATTLE_MODES.TIDE;
+	return BATTLE_MODES.QUICK;
 }
 
-/** Does this battle have a sea? Battles from before modes existed don't. */
+/** The battle's frozen v2 plan, or null (v1 spiral, or no sea). */
+function planOf(battle) {
+	const plan = battle && battle.seaPlan;
+	return plan && plan.v === 2 ? plan : null;
+}
+
+/**
+ * Does this battle have a sea? Classic battles (and battles from before
+ * modes existed) don't; a Tide battle needs its plan.
+ */
 function hasSea(battle) {
-	return !!battle && battle.mode === BATTLE_MODES.QUICK && Number.isFinite(battle.startedAt);
+	if (!battle || !Number.isFinite(battle.startedAt)) return false;
+	if (battle.mode === BATTLE_MODES.QUICK) return true;
+	return battle.mode === BATTLE_MODES.TIDE && !!planOf(battle);
+}
+
+/** 'spiral' (v1 quick), 'fronts' (quick), 'tide', or null (no sea). */
+function seaKind(battle) {
+	if (!hasSea(battle)) return null;
+	const plan = planOf(battle);
+	return plan ? plan.kind : 'spiral';
+}
+
+function isTide(battle) {
+	return seaKind(battle) === seaPlan.KINDS.TIDE;
+}
+
+/** A Tide battle's server-decided holds (undecided ones count as 0). */
+function holdsOf(battle) {
+	return (battle && battle.tide && Array.isArray(battle.tide.holds)) ? battle.tide.holds : [];
+}
+
+/** Freeze the plan for a battle that is starting (quick or tide). */
+function planForBattle(battle, { timeScale = currentTimeScale() } = {}) {
+	return seaPlan.buildPlan({
+		mode: battle.mode === BATTLE_MODES.TIDE ? seaPlan.KINDS.TIDE : seaPlan.KINDS.FRONTS,
+		seatCount: (battle.seats && battle.seats.length) || battle.seatCount || BATTLE.MIN_SEATS,
+		outerBand: outerBand(battle),
+		startedAt: battle.startedAt,
+		timeScale,
+	});
+}
+
+/** Fresh Tide bookkeeping (persisted on the battle record). */
+function newTideState() {
+	return { holds: [], decided: -1, flooded: -1, shoredMs: {}, shorers: [], revealed: {} };
 }
 
 /** The arena's full (unshrunk) play radius. */
@@ -65,7 +133,8 @@ function outerBand(battle) {
 }
 
 function seaStartMs(battle) {
-	return battle.startedAt + SEA.CALM_MS;
+	const plan = planOf(battle);
+	return plan ? seaPlan.planStart(plan) : battle.startedAt + SEA.CALM_MS;
 }
 
 /**
@@ -104,8 +173,10 @@ function spiralFor(outer) {
 	return spiral;
 }
 
-/** When the sea block has eaten the last cell (the centre). */
+/** When the sea has taken the last cell (the centre). */
 function seaEndMs(battle) {
+	const plan = planOf(battle);
+	if (plan) return seaPlan.planEnd(plan, holdsOf(battle));
 	return seaStartMs(battle) + spiralFor(outerBand(battle)).cells.length * SEA.CELL_MS;
 }
 
@@ -116,6 +187,8 @@ function seaEndMs(battle) {
  */
 function sinkAtMs(battle, x, z) {
 	if (!hasSea(battle) || !battle.centre) return Infinity;
+	const plan = planOf(battle);
+	if (plan) return seaPlan.planSinkAt(plan, holdsOf(battle), x - battle.centre.x, z - battle.centre.z);
 	const i = spiralFor(outerBand(battle)).index.get(`${x - battle.centre.x},${z - battle.centre.z}`);
 	return seaStartMs(battle) + (i === undefined ? 0 : i * SEA.CELL_MS);
 }
@@ -129,6 +202,8 @@ function isSunk(battle, x, z, now = Date.now()) {
 function cellsSinkingBetween(battle, since, until) {
 	const out = [];
 	if (!hasSea(battle) || !battle.centre || !(until > since)) return out;
+	const plan = planOf(battle);
+	if (plan) return absolute(battle, seaPlan.planBetween(plan, holdsOf(battle), since, until));
 	const { cells } = spiralFor(outerBand(battle));
 	const start = seaStartMs(battle);
 	const first = Math.max(0, Math.floor((since - start) / SEA.CELL_MS) + 1);
@@ -149,6 +224,8 @@ function cellsSinkingBetween(battle, since, until) {
 function cellsSunkBy(battle, until) {
 	const out = [];
 	if (!hasSea(battle) || !battle.centre) return out;
+	const plan = planOf(battle);
+	if (plan) return absolute(battle, seaPlan.planSunkBy(plan, holdsOf(battle), until));
 	const { cells } = spiralFor(outerBand(battle));
 	const start = seaStartMs(battle);
 	if (until < start) return out;
@@ -159,9 +236,79 @@ function cellsSunkBy(battle, until) {
 	return out;
 }
 
-/** Sea timing for clients (they compute the rest themselves). */
+/** Plan offsets → arena coordinates. */
+function absolute(battle, offsets) {
+	return offsets.map(c => ({ ...c, x: battle.centre.x + c.dx, z: battle.centre.z + c.dz }));
+}
+
+/** Cells due to sink within this window flash a warning. */
+function seaWarningMs(battle) {
+	const plan = planOf(battle);
+	return plan ? plan.warningMs : SEA.WARNING_MS;
+}
+
+/**
+ * The radius players may still place inside at `now`: in Tide, inside
+ * the sea wall (never under 2); otherwise the full arena.
+ */
+function playRadiusAt(battle, now = Date.now()) {
+	const full = fullRadius(battle);
+	if (!isTide(battle)) return full;
+	return seaPlan.tidePlayRadiusAt(planOf(battle), holdsOf(battle), now, full);
+}
+
+/**
+ * Hold the sea still for `gapMs` (a server restart): later sink times
+ * move by the gap, capped at 15 min, so the sea does not catch up all at
+ * once when the battle resumes. v2 plans only; a v1 spiral battle is
+ * left alone. Holds (and their 300 s cap) are untouched. Bumps `seaRev`.
+ *
+ * @returns {number} The pause applied (ms).
+ */
+function pauseSea(battle, gapMs) {
+	const plan = planOf(battle);
+	if (!plan) return 0;
+	const gap = Math.min(PAUSE_MAX_MS, Math.max(0, Math.round(Number(gapMs) || 0)));
+	if (!(gap > 0)) return 0;
+	plan.offsetMs = (Number(plan.offsetMs) || 0) + gap;
+	battle.seaRev = (Number(battle.seaRev) || 0) + 1;
+	// Applied sink times move too: nothing sinks twice.
+	if (Number.isFinite(battle.seaSunkUntil)) battle.seaSunkUntil += gap;
+	return gap;
+}
+
+/**
+ * Sea timing for clients (they compute the rest themselves). v2 leaves
+ * out `cellMs`, so an old cached bundle switches its predictor off
+ * instead of sinking the wrong cells.
+ */
 function publicSea(battle, now = Date.now()) {
 	if (!hasSea(battle)) return null;
+	const plan = planOf(battle);
+	if (plan) {
+		const out = {
+			v: 2,
+			kind: plan.kind,
+			rev: Number(battle.seaRev) || 0,
+			startsAt: seaPlan.planStart(plan),
+			endsAt: seaEndMs(battle),
+			outerBand: plan.outerBand,
+			fronts: plan.fronts,
+			stepMs: plan.stepMs,
+			warningMs: plan.warningMs,
+			serverNow: now,
+		};
+		if (plan.kind === seaPlan.KINDS.TIDE) {
+			const tide = battle.tide || newTideState();
+			out.flashMs = plan.flashMs;
+			out.wallMinBand = plan.wallMinBand;
+			out.holds = holdsOf(battle).map(h => Number(h) || 0);
+			out.decided = Number.isInteger(tide.decided) ? tide.decided : -1;
+			out.shorers = (Array.isArray(tide.shorers) ? tide.shorers : [])
+				.map(c => ({ x: c.x, z: c.z, band: c.band }));
+		}
+		return out;
+	}
 	return {
 		startsAt: seaStartMs(battle),
 		endsAt: seaEndMs(battle),
@@ -175,7 +322,18 @@ function publicSea(battle, now = Date.now()) {
 module.exports = {
 	BATTLE_MODES,
 	SEA,
+	PAUSE_MAX_MS,
+	currentTimeScale,
 	normaliseBattleMode,
+	planOf,
+	planForBattle,
+	newTideState,
+	holdsOf,
+	seaKind,
+	isTide,
+	seaWarningMs,
+	playRadiusAt,
+	pauseSea,
 	hasSea,
 	outerBand,
 	seaStartMs,

@@ -170,6 +170,10 @@ function registerBattleHandlers(socket, ctx) {
 					return;
 				}
 				socket.data.focusedBattleId = String(battle.id);
+				// Its sea as it stands now: a restart pause moves the sea's
+				// times while nobody is connected to hear about it.
+				const sea = battle.status === 'active' ? battleManager.publicState(battle).sea : null;
+				if (sea && typeof socket.emit === 'function') socket.emit('battle_sea', { battleId: battle.id, sea });
 			}
 			if (typeof callback === 'function') callback({ success: true, focusedBattleId: socket.data.focusedBattleId });
 		} catch (err) {

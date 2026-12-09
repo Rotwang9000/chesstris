@@ -15,7 +15,7 @@ const TetrominoManager = require('../../server/game/TetrominoManager');
 const { radialBand, ringOuterRadius, BATTLE } = require('../../server/battle/geometry');
 const battleRules = require('../../server/battle/rules');
 const sea = require('../../server/battle/sea');
-const { triageForSea } = require('../../server/ai/actions');
+const { triageForSea, placementMeetsWall } = require('../../server/ai/actions');
 const { createBattleManager } = require('../../server/battle/BattleManager');
 
 const CENTRE = { x: 2000, z: 2000 };
@@ -28,10 +28,27 @@ function quickBattle(overrides = {}) {
 }
 
 describe('sea timing', () => {
-	test('modes default to quick; only classic opts out', () => {
+	test('modes default to quick; tide replaced classic for new battles', () => {
 		expect(sea.normaliseBattleMode(undefined)).toBe('quick');
-		expect(sea.normaliseBattleMode('CLASSIC')).toBe('classic');
+		expect(sea.normaliseBattleMode('tide')).toBe('tide');
+		expect(sea.normaliseBattleMode('TIDE')).toBe('tide');
+		// Old clients, saved preferences, MCP and rematches of classic battles.
+		expect(sea.normaliseBattleMode('CLASSIC')).toBe('tide');
 		expect(sea.normaliseBattleMode('nonsense')).toBe('quick');
+	});
+
+	test('legacy quick battles (no plan) keep the v1 spiral times exactly', () => {
+		const battle = quickBattle();
+		expect(sea.seaKind(battle)).toBe('spiral');
+		const start = battle.startedAt + 40000;
+		// Snapshot: north edge first, the centre last, the arena gone at 384.4 s.
+		expect(sea.sinkAtMs(battle, CENTRE.x, CENTRE.z - 16)).toBe(start);
+		expect(sea.sinkAtMs(battle, CENTRE.x + 16, CENTRE.z)).toBe(start + 28 * 400);
+		expect(sea.sinkAtMs(battle, CENTRE.x, CENTRE.z + 16)).toBe(start + 56 * 400);
+		expect(sea.sinkAtMs(battle, CENTRE.x, CENTRE.z)).toBe(start + 860 * 400);
+		expect(sea.seaEndMs(battle) - battle.startedAt).toBe(384400);
+		expect(sea.publicSea(battle).cellMs).toBe(400);
+		expect(sea.publicSea(battle).v).toBeUndefined();
 	});
 
 	test('classic battles (and pre-mode battles) never sink', () => {
@@ -158,6 +175,86 @@ describe('bots and the sea', () => {
 	});
 });
 
+describe('bots and the v2 sea', () => {
+	const frontsBattle = () => {
+		const b = quickBattle({ startedAt: 0 });
+		b.seaPlan = sea.planForBattle(b, { timeScale: 1 });
+		return b;
+	};
+	const tideBattle = () => {
+		const b = quickBattle({ mode: 'tide', startedAt: 0 });
+		b.seaPlan = sea.planForBattle(b, { timeScale: 1 });
+		b.tide = sea.newTideState();
+		return b;
+	};
+	const piece = (type, dx, dz) => ({ type, position: { x: CENTRE.x + dx, z: CENTRE.z + dz } });
+	const at = (dx, dz) => ({ x: CENTRE.x + dx, z: CENTRE.z + dz });
+
+	test('quick: a king the sea reaches within 30 s is pulled to later ground', () => {
+		const battle = frontsBattle();
+		const king = piece('KING', 0, -5);
+		const kingSinks = sea.sinkAtMs(battle, king.position.x, king.position.z);
+		const quiet = [
+			{ piece: king, target: at(0, -4) },
+			{ piece: king, target: at(1, -5) },
+			{ piece: piece('PAWN', 0, -3), target: at(0, -2) },
+		];
+		// A minute out: no pull yet.
+		expect(triageForSea(battle, [], quiet, { now: kingSinks - 60000, moveIntervalMs: 5000 }).kingPull).toEqual([]);
+		const out = triageForSea(battle, [], quiet, { now: kingSinks - 25000, moveIntervalMs: 5000 });
+		expect(out.escapes).toEqual([]);
+		// Inward first (the next band goes ~a lap later than the next cell round).
+		expect(out.kingPull[0].target).toEqual(at(0, -4));
+		expect(out.kingPull.some(c => c.piece.type === 'PAWN')).toBe(false);
+	});
+
+	test('a boxed-in king gets its neighbours moved off the squares it could step to', () => {
+		const battle = frontsBattle();
+		const kingPosition = at(0, -5);
+		const kingSinks = sea.sinkAtMs(battle, kingPosition.x, kingPosition.z);
+		const pawn = piece('PAWN', 0, -4);
+		const far = piece('ROOK', 6, -2);
+		const quiet = [
+			{ piece: pawn, target: at(0, -3) },
+			{ piece: far, target: at(6, -1) },
+		];
+		const out = triageForSea(battle, [], quiet, { now: kingSinks - 20000, moveIntervalMs: 5000, kingPosition });
+		expect(out.kingPull).toEqual([]);
+		expect(out.kingUnblock.map(c => c.piece)).toEqual([pawn]);
+		// Far from the sea: nothing.
+		expect(triageForSea(battle, [], quiet, { now: kingSinks - 120000, moveIntervalMs: 5000, kingPosition }).kingUnblock)
+			.toEqual([]);
+	});
+
+	test('tide: the king leaves its band 90 s ahead; triage escapes the flooding band', () => {
+		const battle = tideBattle();
+		const king = piece('KING', 0, -5);
+		const flood = sea.sinkAtMs(battle, king.position.x, king.position.z);
+		const quiet = [
+			{ piece: king, target: at(1, -5) },  // same band
+			{ piece: king, target: at(0, -4) },  // a band in
+		];
+		const pulled = triageForSea(battle, [], quiet, { now: flood - 80000, moveIntervalMs: 5000 });
+		expect(pulled.kingPull.map(c => c.target)).toEqual([at(0, -4)]);
+		// 40 s out: inside the 45 s tide horizon, so it's an escape now and
+		// the same-band move is dropped as doomed.
+		const urgent = triageForSea(battle, [], quiet, { now: flood - 40000, moveIntervalMs: 5000 });
+		expect(urgent.escapes.map(c => c.target)).toEqual([at(0, -4)]);
+		expect(urgent.quiet.map(c => c.target)).toEqual([at(0, -4)]);
+	});
+
+	test('tide: bots do not build where the wall is about to stand', () => {
+		const battle = tideBattle();
+		const firstFlood = battle.seaPlan.startsAt;
+		const shape = [[1, 1, 1, 1]];
+		// Row at band 14 (wall after the first flood).
+		expect(placementMeetsWall(battle, shape, CENTRE.x - 2, CENTRE.z - 14, firstFlood - 60000, 15000)).toBe(false);
+		expect(placementMeetsWall(battle, shape, CENTRE.x - 2, CENTRE.z - 14, firstFlood - 10000, 15000)).toBe(true);
+		expect(placementMeetsWall(battle, shape, CENTRE.x - 2, CENTRE.z - 10, firstFlood - 10000, 15000)).toBe(false);
+		expect(placementMeetsWall(frontsBattle(), shape, CENTRE.x - 2, CENTRE.z - 14, 1e12, 15000)).toBe(false);
+	});
+});
+
 describe('BattleManager — quick battles', () => {
 	let manager;
 	let aiStarted;
@@ -204,15 +301,55 @@ describe('BattleManager — quick battles', () => {
 		return manager.startBattle({ battleId: created.battle.id, playerId: 'host1' }).battle;
 	}
 
-	test('battles are quick by default and tell clients the sea timing', () => {
+	test('battles are quick by default and tell clients the frozen plan (no cellMs)', () => {
 		const pub = startOneVsOne();
 		expect(pub.mode).toBe('quick');
-		expect(pub.sea.startsAt).toBe(pub.startedAt + sea.SEA.CALM_MS);
-		expect(pub.sea.cellMs).toBe(sea.SEA.CELL_MS);
-		expect(startOneVsOne('classic').sea).toBeNull();
+		const battle = manager.getBattle(pub.id);
+		expect(battle.seaPlan).toMatchObject({ v: 2, kind: 'fronts', fronts: 2, stepMs: 800, offsetMs: 0, timeScale: 1 });
+		expect(pub.sea).toMatchObject({ v: 2, kind: 'fronts', rev: 0, fronts: 2, stepMs: 800, outerBand: 16 });
+		expect(pub.sea.startsAt).toBe(pub.startedAt + 40000);
+		expect(pub.sea.endsAt - pub.startedAt).toBe(384800);
+		// An old cached bundle switches its predictor off instead of
+		// sinking the wrong cells.
+		expect(pub.sea.cellMs).toBeUndefined();
 	});
 
-	test('the sea eats the ring wall first, in order, and nothing during the calm', () => {
+	test('picking classic now starts a tide battle; a saved classic battle never sinks', () => {
+		const pub = startOneVsOne('classic');
+		expect(pub.mode).toBe('tide');
+		expect(pub.sea).toMatchObject({ v: 2, kind: 'tide' });
+
+		const saved = startOneVsOne();
+		const battle = manager.getBattle(saved.id);
+		battle.mode = 'classic';
+		expect(manager.publicState(battle).sea).toBeNull();
+		const cells = World.getWorld().board.cells;
+		const north = `${battle.centre.x},${battle.centre.z - 16}`;
+		// (the tide battle above floods its own arena meanwhile)
+		manager.seaTick({ now: battle.startedAt + 60 * 60 * 1000 });
+		expect(cells[north]).toBeDefined();
+		expect(sea.sinkAtMs(battle, battle.centre.x, battle.centre.z)).toBe(Infinity);
+	});
+
+	test('changing the time scale after the start does not move the sea', () => {
+		const pub = startOneVsOne();
+		const battle = manager.getBattle(pub.id);
+		const before = sea.sinkAtMs(battle, battle.centre.x, battle.centre.z);
+		const was = process.env.BATTLE_SEA_TIME_SCALE;
+		try {
+			process.env.BATTLE_SEA_TIME_SCALE = '0.2';
+			expect(sea.sinkAtMs(battle, battle.centre.x, battle.centre.z)).toBe(before);
+			expect(sea.publicSea(battle).stepMs).toBe(800);
+			// …while a battle starting now freezes the new scale.
+			const fresh = manager.getBattle(startOneVsOne().id);
+			expect(fresh.seaPlan).toMatchObject({ timeScale: 0.2, stepMs: 160, calmMs: 8000 });
+		} finally {
+			if (was === undefined) delete process.env.BATTLE_SEA_TIME_SCALE;
+			else process.env.BATTLE_SEA_TIME_SCALE = was;
+		}
+	});
+
+	test('the fronts eat the ring wall first, behind both armies at once, and nothing during the calm', () => {
 		const pub = startOneVsOne();
 		const battle = manager.getBattle(pub.id);
 		const cells = World.getWorld().board.cells;
@@ -220,15 +357,41 @@ describe('BattleManager — quick battles', () => {
 		const centre = battle.centre;
 		const north = `${centre.x},${centre.z - outer}`;
 		const south = `${centre.x},${centre.z + outer}`;
+		const east = `${centre.x + outer},${centre.z}`;
 		expect(cells[north]).toBeDefined();
 
 		expect(manager.seaTick({ now: sea.seaStartMs(battle) - 1 })).toBe(false);
 		expect(cells[north]).toBeDefined();
 
-		// A few cells in: north has gone, south hasn't yet.
-		manager.seaTick({ now: sea.seaStartMs(battle) + 3 * sea.SEA.CELL_MS });
+		// A few steps in: north and south have gone together, east hasn't yet.
+		manager.seaTick({ now: sea.seaStartMs(battle) + 3 * 800 });
 		expect(cells[north]).toBeUndefined();
-		expect(cells[south]).toBeDefined();
+		expect(cells[south]).toBeUndefined();
+		expect(cells[east]).toBeDefined();
+	});
+
+	test('kings that never moved drown in the same ms: a draw, drowned together, sharing 1st', () => {
+		const pub = startOneVsOne();
+		const battle = manager.getBattle(pub.id);
+		const world = World.getWorld();
+		const kingOf = st => world.chessPieces.find(p => p.player === st.seatId && p.type === 'KING');
+		const sinkOf = st => sea.sinkAtMs(battle, kingOf(st).position.x, kingOf(st).position.z);
+		const [a, b] = battle.seats;
+		const t = sinkOf(a);
+		expect(sinkOf(b)).toBe(t);
+		expect(t - battle.startedAt).toBe(345600);
+
+		const emitted = [];
+		Sessions.emitToPlayerSockets.mockImplementation((id, ev, payload) => emitted.push({ ev, payload }));
+		manager.seaTick({ now: t });
+		manager.tick({ now: t + 1 });
+		expect(battle.status).toBe('finished');
+		expect(battle.winnerSeatId).toBeNull();
+		expect(a.outAt).toBe(b.outAt);
+		const finished = emitted.find(e => e.ev === 'battle_finished');
+		expect(finished.payload.results.tiebreak).toBe('drowned_together');
+		const places = finished.payload.results.standings.map(r => [r.place, r.tied]);
+		expect(places).toEqual([[1, true], [1, true]]);
 	});
 
 	test('ground that reappears on a drowned square goes back under next tick', () => {
@@ -247,10 +410,18 @@ describe('BattleManager — quick battles', () => {
 		expect(cells[north]).toBeUndefined();
 	});
 
+	/** Walk one seat's king a square toward the centre (it drowns later). */
+	function stepKingInward(battle, seat) {
+		const world = World.getWorld();
+		const king = world.chessPieces.find(p => p.player === seat.seatId && p.type === 'KING');
+		king.position = { x: king.position.x, z: king.position.z + Math.sign(battle.centre.z - king.position.z) };
+	}
+
 	test('a king caught by the sea is out for good, credited to the sea', () => {
 		const pub = startOneVsOne();
 		const battle = manager.getBattle(pub.id);
 		const world = World.getWorld();
+		stepKingInward(battle, battle.seats[1]);
 		// Whichever king the hand reaches first is the one that drowns.
 		const kingOf = st => world.chessPieces.find(p => p.player === st.seatId && p.type === 'KING');
 		const sinkOf = st => sea.sinkAtMs(battle, kingOf(st).position.x, kingOf(st).position.z);
@@ -277,6 +448,7 @@ describe('BattleManager — quick battles', () => {
 		const pub = startOneVsOne();
 		const battle = manager.getBattle(pub.id);
 		const world = World.getWorld();
+		stepKingInward(battle, battle.seats[0]);
 		const kingOf = st => world.chessPieces.find(p => p.player === st.seatId && p.type === 'KING');
 		const sinkOf = st => sea.sinkAtMs(battle, kingOf(st).position.x, kingOf(st).position.z);
 		const [first, last] = battle.seats.slice().sort((a, b) => sinkOf(a) - sinkOf(b));

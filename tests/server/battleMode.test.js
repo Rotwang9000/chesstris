@@ -475,6 +475,34 @@ describe('BattleManager', () => {
 		}
 	});
 
+	test('two captures in the same millisecond do not share a place (only drownings tie)', () => {
+		const emitted = [];
+		const spy = jest.spyOn(Sessions, 'emitToPlayerSockets')
+			.mockImplementation((playerId, event, payload) => emitted.push({ playerId, event, payload }));
+		try {
+			const created = manager.createBattle({ hostId: 'host1', hostName: 'Hosty', seatCount: 3 });
+			manager.joinBattle({ code: created.battle.code, playerId: 'guest1', playerName: 'Guesty' });
+			const started = manager.startBattle({ battleId: created.battle.id, playerId: 'host1' });
+			const [hostSeat, guestSeat, botSeat] = started.battle.seats.map(s => s.seatId);
+			const sameMs = Date.now();
+			for (const seatId of [botSeat, hostSeat]) {
+				World.getPlayer(seatId).eliminatedAt = sameMs;
+				removeKing(seatId);
+			}
+			manager.tick({ now: sameMs + 1000 });
+			const finished = emitted.find(e => e.event === 'battle_finished');
+			expect(finished).toBeTruthy();
+			const { results } = finished.payload;
+			expect(results.tiebreak).toBeUndefined();
+			const places = results.standings.map(r => [r.seatId, r.place, !!r.tied]);
+			expect(places[0]).toEqual([guestSeat, 1, false]);
+			expect(places.slice(1).map(p => p[1]).sort()).toEqual([2, 3]);
+			expect(places.every(p => p[2] === false)).toBe(true);
+		} finally {
+			spy.mockRestore();
+		}
+	});
+
 	test('battle_seat_out fires for a human out while two others fight on', () => {
 		const emitted = [];
 		const spy = jest.spyOn(Sessions, 'emitToPlayerSockets')

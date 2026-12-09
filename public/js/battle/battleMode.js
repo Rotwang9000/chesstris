@@ -38,11 +38,40 @@ const CAMERA_FLY_RETRY_MS = 900;   // board updates land asynchronously
 const CAMERA_FLY_MAX_TRIES = 6;
 const BATTLE_CODE_PATTERN = /^[A-Za-z0-9]{4,8}$/;
 
-/** How a battle ends: the sea closes in, or fight to the last king. */
+/**
+ * How a battle ends: the sea sweeps in from every side (Quick), or the
+ * tide rises band by band (Tide). Anything longer is the main game, so
+ * Classic is no longer offered (saved classic battles still play).
+ */
 const MODE_OPTIONS = [
-	{ value: 'quick', label: 'Quick: sea rises, ~7 min' },
-	{ value: 'classic', label: 'Classic: no limit' },
+	{ value: 'quick', label: '🌊 Quick · 6–8 min' },
+	{ value: 'tide', label: '⚓ Tide · ~20 min' },
 ];
+const MODE_NOTE = 'Longer? Play the main game.';
+
+/** A mode for a new battle: 'classic' (old preferences, rematches) is Tide now. */
+export function normaliseModeChoice(mode) {
+	const v = String(mode || '').trim().toLowerCase();
+	return v === 'tide' || v === 'classic' ? 'tide' : 'quick';
+}
+
+/** Longest the sea stays held after a reconnect if the server never says. */
+const SEA_HOLD_AFTER_RECONNECT_MS = 8000;
+
+/** Let the sea run again (only once the connection is back). */
+function releaseSeaHold(battleId) {
+	const battle = gameStateRef?.activeBattle;
+	if (!battle || battle.id !== battleId || !battle.seaHeld) return;
+	if (getSocket()?.connected === false) return;
+	battle.seaHeld = false;
+}
+
+/** Is `incoming` (a battle's sea) at least as fresh as `current`? */
+export function seaIsFresh(incoming, current) {
+	if (!incoming) return false;
+	if (!current) return true;
+	return (Number(incoming.rev) || 0) >= (Number(current.rev) || 0);
+}
 
 /** Bot difficulty choices offered at battle creation. */
 const BOT_DIFFICULTY_OPTIONS = [
@@ -219,8 +248,13 @@ function adoptSeat(battle, { announce = true } = {}) {
 	// land — the second call must not re-fly the camera.
 	if (gameStateRef.activeBattle?.id === battle.id
 		&& gameStateRef.localPlayerId === seat.seatId) {
-		// …but a fresher record still carries the battle's edition.
+		// …but a fresher record still carries the battle's edition, and
+		// its sea (a restart pause or a held tide moves the sea's times).
 		gameStateRef.activeBattle.edition = adoptedEdition(battle, gameStateRef.activeBattle.edition);
+		if (battle.sea && seaIsFresh(battle.sea, gameStateRef.activeBattle.sea)) {
+			gameStateRef.activeBattle.sea = withClockOffset(battle.sea);
+			startSeaOverlay();
+		}
 		if (vikingActive(gameStateRef)) startPaintings();
 		return;
 	}
@@ -265,10 +299,13 @@ function adoptSeat(battle, { announce = true } = {}) {
 	// joined it by code from the standard game (paintings/index.js).
 	if (vikingActive(gameStateRef)) startPaintings();
 	if (announce) {
-		showToastMessage(battle.sea
-			? '⚔ Fight! The sea rises soon: keep your king off the flashing cells.'
-			: `⚔ Battle ${battle.code} — fight!`,
-		{ variant: 'success', duration: battle.sea ? 7000 : 5000 });
+		let fightText = `⚔ Battle ${battle.code} — fight!`;
+		if (battle.mode === 'tide' && battle.sea) {
+			fightText = '⚔ Fight! The tide rises band by band: the sea wall moves in, keep your king inside it.';
+		} else if (battle.sea) {
+			fightText = '⚔ Fight! The sea closes in from every side: keep your king off the flashing cells.';
+		}
+		showToastMessage(fightText, { variant: 'success', duration: battle.sea ? 7000 : 5000 });
 		if (isVikingBattle(battle)) {
 			// After the opening toasts have gone (one message at a time, so
 			// the fjord gets a clean first look, on a phone above all).
@@ -347,6 +384,13 @@ export async function resumeBattleAfterReconnect(battleId) {
 	// No answer (old server, another drop): the next reconnect asks again.
 	if (!res?.success) return null;
 	const watched = gameStateRef.activeBattle;
+	// Still on: the server tells us its sea again. A restart paused it
+	// (later times, higher rev) while nobody was connected to hear.
+	if ((res.status === 'active' || res.status === 'reclaimed')
+		&& res.battle?.sea && seaIsFresh(res.battle.sea, watched.sea)) {
+		watched.sea = withClockOffset(res.battle.sea);
+		startSeaOverlay();
+	}
 	switch (res.status) {
 		case 'reclaimed':
 			emitFocus(battleId);
@@ -445,8 +489,8 @@ async function rematch(battle) {
 	const realId = String(getPlayerId() || '');
 	const friends = (battle.seats || []).filter(s => !s.isAi && String(s.controlledBy) !== realId);
 	const seatCount = battle.seatCount || (battle.seats || []).length || 2;
-	const created = await createBattle(seatCount, battle.botDifficulty || 'auto', battle.mode || 'quick',
-		adoptedEdition(battle));
+	const created = await createBattle(seatCount, battle.botDifficulty || 'auto',
+		normaliseModeChoice(battle.mode || 'quick'), adoptedEdition(battle));
 	if (!created.success) {
 		showToastMessage(created.error || 'Could not start a rematch', { variant: 'alert' });
 		return;
@@ -527,7 +571,7 @@ function liteRefusesViking(edition) {
  */
 export function createBattle(seatCount, botDifficulty = 'auto', mode = 'quick', edition = requestedBattleEdition()) {
 	if (liteRefusesViking(edition)) return Promise.resolve({ success: false, error: VIKING_LITE_REFUSAL });
-	return emitBattle('battle_create', { seatCount, botDifficulty, mode, edition });
+	return emitBattle('battle_create', { seatCount, botDifficulty, mode: normaliseModeChoice(mode), edition });
 }
 
 export async function joinBattle(code) {
@@ -938,9 +982,9 @@ function renderOfflineSetup(card) {
 		{ value: 'auto', label: 'Auto', title: 'Bots pace themselves to your speed' },
 	], prefs.botDifficulty || 'medium');
 	const mode = choiceRow(card, 'GAME', [
-		{ value: 'quick', label: '🌊 Quick', title: 'The sea rises: about 7 minutes' },
-		{ value: 'classic', label: '♟ Classic', title: 'No time limit' },
-	], prefs.mode || 'quick');
+		{ value: 'quick', label: '🌊 Quick · 6–8 min', title: 'The sea closes in from every side' },
+		{ value: 'tide', label: '⚓ Tide · ~20 min', title: 'The tide rises band by band, and the sea wall moves in' },
+	], normaliseModeChoice(prefs.mode || 'quick'));
 
 	const playBtn = themedButton('⚔ Play', { primary: true });
 	playBtn.classList.add('tx-btn--lg', 'tx-btn--block');
@@ -962,7 +1006,8 @@ function renderOfflineSetup(card) {
 		await fetchBattleState();
 	});
 	card.appendChild(playBtn);
-	card.appendChild(note('Quick: the sea sweeps the arena away, last king above water wins. Classic: fight to the last king.',
+	card.appendChild(note('Quick: the sea sweeps in from every side, last king above water wins. '
+		+ `Tide: a slow tide and a sea wall you can stand on. ${MODE_NOTE}`,
 		'', { marginTop: '8px' }));
 }
 
@@ -1046,8 +1091,10 @@ function renderCreateJoin(card, options = {}) {
 		opt.textContent = label;
 		modeSelect.appendChild(opt);
 	}
-	modeSelect.title = 'Quick: the sea sweeps round the arena and swallows it; the last king above water wins.';
+	modeSelect.title = 'Quick: the sea closes in from every side; the last king above water wins. '
+		+ 'Tide: the tide rises band by band and the sea wall moves in.';
 	card.appendChild(modeSelect);
+	card.appendChild(note(MODE_NOTE, '', { marginTop: '4px' }));
 
 	const createBtn = themedButton('Create battle');
 	createBtn.classList.add('tx-btn--block');
@@ -1243,11 +1290,10 @@ function renderLobby(card, battle) {
 				: diffChoice.label, 'good', { marginBottom: '6px' }));
 	}
 
-	card.appendChild(note(
-		battle.mode === 'classic'
-			? 'Classic: fight until one king is left'
-			: 'Quick: the sea swallows the arena, round and round. Last king above water wins',
-		'sea', { marginBottom: '10px' }));
+	let modeText = 'Quick: the sea closes in from every side. Last king above water wins';
+	if (battle.mode === 'classic') modeText = 'Classic: fight until one king is left';
+	else if (battle.mode === 'tide') modeText = 'Tide: the tide rises band by band and the sea wall moves in. About 20 minutes';
+	card.appendChild(note(modeText, 'sea', { marginBottom: '10px' }));
 	appendVikingBadge(card, battle);
 
 	const waitNote = el('div', {}, '', 'tx-text');
@@ -1378,6 +1424,16 @@ export function initBattleMode(gameState) {
 		adoptSeat(battle);
 	});
 
+	// The sea's times moved (a held tide, a restart pause): adopt the
+	// newer sea, never an older one.
+	onNetworkEvent('battle_sea', (data) => {
+		const current = gameStateRef?.activeBattle;
+		if (!current || !data?.sea || current.id !== data.battleId) return;
+		if (!seaIsFresh(data.sea, current.sea)) return;
+		current.sea = withClockOffset(data.sea);
+		startSeaOverlay();
+	});
+
 	onNetworkEvent('battle_finished', (data) => {
 		if (data?.battle) battleHasFinished(data.battle, data.results);
 	});
@@ -1438,7 +1494,18 @@ export function initBattleMode(gameState) {
 		const battleId = gameStateRef?.activeBattle?.id;
 		if (!battleId) return;
 		emitFocus(battleId);
-		resumeBattleAfterReconnect(battleId).catch(() => { /* next reconnect retries */ });
+		// The sea stays held (seaClockNow) until the server has answered
+		// with its sea, or for SEA_HOLD_AFTER_RECONNECT_MS at most.
+		const release = () => releaseSeaHold(battleId);
+		setTimeout(release, SEA_HOLD_AFTER_RECONNECT_MS);
+		resumeBattleAfterReconnect(battleId).then(release, () => { /* next reconnect retries */ });
+	});
+
+	// Offline: the sea stands still on this page (a restarting server
+	// pauses its own) until the server has told us its sea again.
+	onNetworkEvent('disconnect', () => {
+		const battle = gameStateRef?.activeBattle;
+		if (battle?.sea) battle.seaHeld = true;
 	});
 
 	// World-wide announcements (battle winners etc.).

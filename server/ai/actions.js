@@ -25,7 +25,8 @@ const worldShips = require('../world/worldShips');
 const worldShipPlanner = require('./worldShipPlanner');
 const { afterSail } = require('../world/sailEffects');
 const Sessions = require('../world/Sessions');
-const { SEA, hasSea, sinkAtMs } = require('../battle/sea');
+const { hasSea, sinkAtMs, seaWarningMs, isTide, planOf, playRadiusAt } = require('../battle/sea');
+const { radialBand } = require('../battle/geometry');
 const {
 	nearestEnemyFocus,
 	manhattan,
@@ -54,6 +55,20 @@ const KNIGHT_OFFSETS = Object.freeze([
 const ORTHOGONAL_DIRS = Object.freeze([[1, 0], [-1, 0], [0, 1], [0, -1]]);
 /** What a bot most wants to save from the sea. */
 const SEA_RESCUE_ORDER = Object.freeze({ KING: 100, QUEEN: 9, ROOK: 5, BISHOP: 3, KNIGHT: 3, PAWN: 1 });
+/** Tide: a flood takes a whole band, so look this far ahead at least. */
+const TIDE_TRIAGE_HORIZON_MS = 45 * 1000;
+/**
+ * King-pull: once the sea is this close to the king's square, quiet king
+ * moves onto ground the sea reaches later come first. A bot that stands
+ * still drowns with an unmoved human king (a draw it could have won).
+ */
+const KING_PULL_MS = Object.freeze({ quick: 30 * 1000, tide: 90 * 1000 });
+
+/** The battle's frozen time scale (1 for a v1 battle). */
+function seaTimeScale(battle) {
+	const plan = planOf(battle);
+	return plan && Number(plan.timeScale) > 0 ? Number(plan.timeScale) : 1;
+}
 
 /**
  * Quick battles: sort a bot's candidate moves against the rising sea.
@@ -69,12 +84,20 @@ const SEA_RESCUE_ORDER = Object.freeze({ KING: 100, QUEEN: 9, ROOK: 5, BISHOP: 3
  * doomed ground take to an empty ship as a lifeboat. For ranking
  * escapes a ship counts as lasting as long as the latest water it can
  * reach. Without these options the triage is exactly as before.
+ *
+ * `kingPull`: quiet moves of a king the sea will reach soon (30 s in
+ * Quick, 90 s in Tide, and never under six of the bot's moves) onto
+ * safe ground it reaches later, latest first. A boxed-in king (pass
+ * `kingPosition`) gets `kingUnblock` instead: moves of the own pieces
+ * hemming it in on squares the sea reaches later, so it can step there.
  */
 function triageForSea(battle, captures, quiet, {
-	now = Date.now(), moveIntervalMs = 10000, isShipSquare = null, lifeboatSinkAt = null,
+	now = Date.now(), moveIntervalMs = 10000, isShipSquare = null, lifeboatSinkAt = null, kingPosition = null,
 } = {}) {
-	if (!hasSea(battle)) return { captures, quiet, escapes: [] };
-	const horizon = now + Math.max(SEA.WARNING_MS * 2, moveIntervalMs * 1.5);
+	if (!hasSea(battle)) return { captures, quiet, escapes: [], kingPull: [], kingUnblock: [] };
+	const tide = isTide(battle);
+	const horizon = now + Math.max(seaWarningMs(battle) * 2, moveIntervalMs * 1.5,
+		tide ? TIDE_TRIAGE_HORIZON_MS * seaTimeScale(battle) : 0);
 	// Afloat until the bot's next tick is enough: it sails then.
 	const shipHorizon = Math.min(horizon, now + moveIntervalMs * 1.25 + 1000);
 	const onShip = (x, z) => !!isShipSquare && isShipSquare(x, z);
@@ -92,8 +115,41 @@ function triageForSea(battle, captures, quiet, {
 			|| (lastsUntil(b.target.x, b.target.z) - lastsUntil(a.target.x, a.target.z)));
 	const safeCaptures = captures.filter(safeTarget);
 	const safeQuiet = quiet.filter(safeTarget);
-	if (safeCaptures.length + safeQuiet.length === 0) return { captures, quiet, escapes };
-	return { captures: safeCaptures, quiet: safeQuiet, escapes };
+	const pullBy = now + Math.max((tide ? KING_PULL_MS.tide : KING_PULL_MS.quick) * seaTimeScale(battle),
+		6 * moveIntervalMs);
+	const kingPull = safeQuiet
+		.filter(c => String(c.piece.type).toUpperCase() === 'KING'
+			&& sinkAtMs(battle, c.piece.position.x, c.piece.position.z) <= pullBy
+			&& lastsUntil(c.target.x, c.target.z) > sinkAtMs(battle, c.piece.position.x, c.piece.position.z))
+		.sort((a, b) => lastsUntil(b.target.x, b.target.z) - lastsUntil(a.target.x, a.target.z));
+	let kingUnblock = [];
+	const kingSinks = kingPosition ? sinkAtMs(battle, kingPosition.x, kingPosition.z) : Infinity;
+	if (kingPull.length === 0 && kingSinks <= pullBy) {
+		const fromSinks = c => sinkAtMs(battle, c.piece.position.x, c.piece.position.z);
+		kingUnblock = safeQuiet
+			.filter(c => String(c.piece.type).toUpperCase() !== 'KING'
+				&& Math.max(Math.abs(c.piece.position.x - kingPosition.x), Math.abs(c.piece.position.z - kingPosition.z)) === 1
+				&& fromSinks(c) > kingSinks)
+			.sort((a, b) => fromSinks(b) - fromSinks(a));
+	}
+	if (safeCaptures.length + safeQuiet.length === 0) return { captures, quiet, escapes, kingPull: [], kingUnblock: [] };
+	return { captures: safeCaptures, quiet: safeQuiet, escapes, kingPull, kingUnblock };
+}
+
+/**
+ * Tide: would a tetromino at (x, z) put a cell where the sea wall will
+ * stand within `horizonMs`? (The wall takes that ground at the next
+ * flood: the placement would be wasted.)
+ */
+function placementMeetsWall(battle, shape, x, z, now, horizonMs) {
+	if (!isTide(battle) || !battle.centre || !Array.isArray(shape)) return false;
+	const radius = playRadiusAt(battle, now + horizonMs);
+	for (let i = 0; i < shape.length; i++) {
+		for (let j = 0; j < (shape[i] || []).length; j++) {
+			if (shape[i][j] && radialBand(battle.centre, x + j, z + i) > radius) return true;
+		}
+	}
+	return false;
 }
 const DIAGONAL_DIRS = Object.freeze([[1, 1], [1, -1], [-1, 1], [-1, -1]]);
 /**
@@ -135,6 +191,7 @@ function createAiActions({
 
 		const maxAttempts = 60;
 		const offsetRange = 4;
+		const seaBattle = activeBattleForSeat(world, computerId);
 
 		for (let attempt = 0; attempt < maxAttempts; attempt++) {
 			const window = Math.min(orderedAnchors.length, Math.max(3, Math.ceil(orderedAnchors.length * 0.35)));
@@ -155,6 +212,9 @@ function createAiActions({
 				world, tetromino, x, z, 0, computerId
 			);
 			if (!canPlace) continue;
+			// (Tide: not where the sea wall is about to stand)
+			if (seaBattle && placementMeetsWall(seaBattle, shape, x, z, Date.now(),
+				Math.max(15000, 2 * (Number(computerPlayer.minMoveInterval) || 10000)))) continue;
 			// (and not a drop that clears the line under our own king: off
 			// its home it would drown — bot kings lost ~200 lives a day so)
 			if (wouldClearUnderOwnKing(world, computerId, shape, x, z)) continue;
@@ -581,7 +641,8 @@ function createAiActions({
 		const moveIntervalMs = Number(computerPlayer.minMoveInterval) || 10000;
 		// Viking battles only: everything ship-aware below keys on this.
 		const viking = ships.vikingBattleOf(world, computerId);
-		const seaOptions = { now, moveIntervalMs };
+		const ownKing = ownedPieces.find(p => String(p.type).toUpperCase() === 'KING' && p.position);
+		const seaOptions = { now, moveIntervalMs, kingPosition: ownKing ? ownKing.position : null };
 		if (viking) {
 			const boardCells = world.board.cells || {};
 			const lifeboats = new Map();
@@ -656,6 +717,23 @@ function createAiActions({
 				pool = front.concat(pool.filter(c => !front.includes(c)));
 				priorityCount = front.length;
 			}
+		}
+
+		// The sea is closing on our king: walk it inward, to the ground the
+		// sea reaches last, before it is an emergency.
+		// (boxed in: first move a piece off a square it could step to)
+		// It looks ahead (30-90 s), so it never outranks taking a king, nor
+		// the captures of a tick that prefers capturing: those still go
+		// first and the pull waits for a tick without one.
+		const kingFirst = sea.kingPull.length > 0 ? sea.kingPull : sea.kingUnblock;
+		if (kingFirst.length > 0 && sea.escapes.length === 0) {
+			const takeFirst = preferCaptures ? captures : captures.filter(c => {
+				const victim = pieceAt(c.target.x, c.target.z);
+				return victim && String(victim.type).toUpperCase() === 'KING';
+			});
+			const head = takeFirst.concat(kingFirst.filter(c => !takeFirst.includes(c)));
+			pool = head.concat(pool.filter(c => !head.includes(c)));
+			priorityCount = takeFirst.length > 0 ? takeFirst.length : Math.min(2, kingFirst.length);
 		}
 
 		// Fleeing the sea beats everything: the most valuable endangered
@@ -1296,4 +1374,4 @@ function createAiActions({
 	};
 }
 
-module.exports = { createAiActions, triageForSea };
+module.exports = { createAiActions, triageForSea, placementMeetsWall };

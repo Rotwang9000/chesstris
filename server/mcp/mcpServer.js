@@ -343,8 +343,13 @@ function buildMcpServer(bridge) {
 		description: 'Open a private 2-4 seat battle arena. Returns a share code; humans join at https://tetches.com/?battle=CODE.',
 		inputSchema: {
 			seats: z.number().int().min(2).max(4).optional().describe('Total seats including you (default 2)'),
+			mode: z.enum(['quick', 'tide']).optional()
+				.describe('quick (default): the sea sweeps in from every side, ~6-8 min. tide: the tide rises band by band, ~20 min'),
 		},
-	}, async ({ seats }) => jsonResult(await bridge.emitAck('battle_create', { seatCount: seats || 2 })));
+	}, async ({ seats, mode }) => jsonResult(await bridge.emitAck('battle_create', {
+		seatCount: seats || 2,
+		mode: mode || 'quick',
+	})));
 
 	server.registerTool('join_battle', {
 		description: 'Join a battle by code: takes a lobby seat, or takes over a live bot seat if the battle already started.',

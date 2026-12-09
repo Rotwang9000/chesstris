@@ -1,31 +1,44 @@
 /**
- * The rising sea, as the player sees it (Quick battles).
+ * The battle sea, as the player sees it.
  *
- * • The sea block: one block of water gliding cell by cell along the
- *   spiral, from the outer edge of the ring wall to the centre. It
- *   waits at its starting cell during the calm. Every cell it reaches
- *   dissolves (the server sinks it), with a splash where there was
- *   ground.
+ * Quick (and v1) battles:
+ * • The sea blocks: blocks of water gliding cell by cell round each band
+ *   and inward — one per front (Quick: one behind each army, all moving
+ *   together; a v1 battle has a single spiral). They wait at their
+ *   starting cells during the calm. Every cell a block reaches dissolves
+ *   (the server sinks it), with a splash where there was ground.
  * • A countdown label: "The sea starts rising in 23s", then how long
  *   until the arena is gone.
- * • Flashing tiles on the ground the block will reach in the next few
+ * • Flashing tiles on the ground the blocks will reach in the next few
  *   seconds, brighter the closer they are.
  * • A bright line on the water marking the sea's edge: everything
- *   outside it is gone. It steps in by one cell where the block is.
+ *   outside it is gone. It steps in by one cell where each block is.
  *
  * The server sinks the cells and its board updates remove them, but the
- * block keeps the server's time on our clock (battleRules.js learns the
- * clock offset from every server-stamped update), so the cells it
- * reaches go at once here too: waiting for the update showed the block
+ * blocks keep the server's time on our clock (battleRules.js learns the
+ * clock offset from every server-stamped update), so the cells they
+ * reach go at once here too: waiting for the update showed the block
  * gliding on while the ground it had passed stayed up, for seconds on a
  * busy device (`sinkReachedCells`). Sink times are a pure function of
  * the battle (see battleRules.js / server/battle/sea.js), so the
  * server's update then agrees.
+ *
+ * Tide battles: no block. The band due to flood shimmers for its last
+ * warning window and flashes for the last few seconds; a faint stone
+ * outline marks the band about to become sea wall; braces show on wall
+ * cells that rowers are shoring up (`sea.shorers`); the countdown reads
+ * "Next tide in 0:48 · arena gone in ~14:30" and jumps (with an amber
+ * "+0:15") when a flood is held. The client NEVER sinks Tide cells
+ * itself: a held flood must not sink and then pop back, so it waits for
+ * the server's board updates.
  */
 
 import { getScene, getTHREE, getGameState } from '../gameContext.js';
 import { translatePosition } from '../centreBoardMarker.js';
-import { cellsSinkingBetween, serverNow, seaBlockAt, seaSpiral, noteServerClock } from './battleRules.js';
+import {
+	cellsSinkingBetween, serverNow, seaBlocksAt, seaSpiral, noteServerClock,
+	clientSeaPlan, seaHolds, seaKindOf, tideNextFlood, tideFloodsDone, tideWallBandFor, bandOffsets, seaPlan,
+} from './battleRules.js';
 import { SEA_SURFACE_Y } from '../seaLevel.js';
 
 const HUD_ID = 'tetches-sea-hud';
@@ -47,6 +60,14 @@ const LOCAL_SINK_REDRAW_MS = 150;
 /** Server updates re-check this much of the block's recent path, in
  * case a late update put back a cell the sea has already taken. */
 const RESINK_WINDOW_MS = 5000;
+// Tide visuals.
+const TIDE_SPLASH_MAX = 24;           // splashes per flood (or per held wave)
+const WALL_HINT_MS = 30 * 1000;       // stone outline before the wall moves in
+const WALL_HINT_COLOUR = 0xb4b4c2;
+const BRACE_COLOUR = 0x8b5a2b;
+const BRACE_Y = 0.56;
+const AMBER = '#ffbf5a';
+const HOLD_NOTE_MS = 2000;
 
 let rafId = null;
 let lastSlowFrame = 0;
@@ -54,10 +75,16 @@ let group = null;
 let tileGeometry = null;
 const tiles = new Map();     // "x,z" → mesh
 let edge = null;             // { group, key, material }
-let block = null;            // { group, lastIndex }
+let blocks = [];             // [{ group, lastIndex, foam }]
 const splashes = [];         // { mesh, born }
-let sunkThrough = { battleId: null, index: -1 }; // spiral cells already sunk here
+let sunkThrough = { battleId: null, index: -1 }; // path steps already sunk here
 let redrawTimer = null;
+// Tide: what we last saw, to spot floods and held waves.
+let tideSeen = { battleId: null, floods: null, held: null };
+let holdNote = { text: '', until: 0 };
+let wallHint = null;         // { group, key, material }
+let braces = null;           // { group, key }
+let frozenAt = null;         // { battleId, at }: the sea clock held while offline
 
 function formatClock(ms) {
 	const s = Math.max(0, Math.ceil(ms / 1000));
@@ -65,9 +92,25 @@ function formatClock(ms) {
 	return m > 0 ? `${m}:${String(s % 60).padStart(2, '0')}` : `${s}s`;
 }
 
+/** Always minutes and seconds: "0:48", "14:30". */
+function formatMinSec(ms) {
+	const s = Math.max(0, Math.ceil(ms / 1000));
+	return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+}
+
 /** Label text for the sea at server time `now`, or '' when it's done. */
 export function seaHudText(sea, now) {
 	if (!sea) return '';
+	const plan = clientSeaPlan(sea);
+	if (plan && plan.kind === seaPlan.KINDS.TIDE) {
+		const holds = seaHolds(sea);
+		const first = seaPlan.floodAt(plan, holds, 0);
+		const end = seaPlan.tideEnd(plan, holds);
+		if (now < first) return `🌊 The tide turns in ${formatMinSec(first - now)}`;
+		const next = seaPlan.nextFlood(plan, holds, now);
+		if (!next) return '';
+		return `🌊 Next tide in ${formatMinSec(next.t - now)} · arena gone in ~${formatMinSec(end - now)}`;
+	}
 	if (now < sea.startsAt) return `🌊 The sea starts rising in ${formatClock(sea.startsAt - now)}`;
 	if (now < sea.endsAt) return `🌊 The sea is rising — arena gone in ${formatClock(sea.endsAt - now)}`;
 	return '';
@@ -102,6 +145,22 @@ function ensureHud() {
 	});
 	document.body.appendChild(hud);
 	return hud;
+}
+
+/** The HUD's text, with the faint amber "+0:15" after a held wave. */
+function setHudText(hud, text, wallNow) {
+	const note = holdNote.text && wallNow < holdNote.until ? holdNote.text : '';
+	const key = `${text}|${note}`;
+	if (hud.dataset.key === key) return;
+	hud.dataset.key = key;
+	hud.textContent = text;
+	if (note) {
+		const span = document.createElement('span');
+		span.className = 'tx-sea-hold';
+		span.textContent = ` ${note}`;
+		Object.assign(span.style, { color: AMBER, opacity: '0.8', marginLeft: '4px' });
+		hud.appendChild(span);
+	}
 }
 
 /**
@@ -158,7 +217,11 @@ function hasGround(gameState, x, z) {
 	return Array.isArray(cell) ? cell.length > 0 : !!cell;
 }
 
-/** Flash the ground the block will reach in the next few seconds. */
+/**
+ * Flash the ground the sea will reach in the next few seconds. Tide:
+ * the whole band shimmers through its warning window and flashes in
+ * the last `flashMs`.
+ */
 function drawTiles(battle, now) {
 	const THREE = getTHREE();
 	const scene = getScene();
@@ -167,8 +230,11 @@ function drawTiles(battle, now) {
 	ensureGroup(THREE, scene);
 
 	const warningMs = battle.sea.warningMs || 5000;
+	const tide = seaKindOf(battle.sea) === 'tide';
+	const flashMs = Number(battle.sea.flashMs) || 5000;
 	const wanted = new Set();
-	const pulse = 0.65 + 0.35 * Math.sin(Date.now() / 90);
+	const clock = Date.now();
+	const pulse = 0.65 + 0.35 * Math.sin(clock / 90);
 	for (const { x, z, t } of cellsSinkingBetween(battle, now, now + warningMs)) {
 		if (!hasGround(gameState, x, z)) continue;
 		const key = `${x},${z}`;
@@ -186,8 +252,19 @@ function drawTiles(battle, now) {
 			group.add(mesh);
 			tiles.set(key, mesh);
 		}
-		const urgency = 1 - Math.min(1, Math.max(0, (t - now) / warningMs));
-		mesh.material.opacity = (0.2 + 0.7 * urgency) * pulse;
+		if (tide) {
+			// A slow shimmer travelling round the band, then a flash.
+			const left = t - now;
+			if (left <= flashMs) {
+				mesh.material.opacity = 0.85 * pulse;
+			} else {
+				const wave = 0.5 + 0.5 * Math.sin(clock / 420 + (x * 0.7 + z * 0.4));
+				mesh.material.opacity = 0.12 + 0.18 * wave;
+			}
+		} else {
+			const urgency = 1 - Math.min(1, Math.max(0, (t - now) / warningMs));
+			mesh.material.opacity = (0.2 + 0.7 * urgency) * pulse;
+		}
 	}
 	for (const [key, mesh] of tiles) {
 		if (wanted.has(key)) continue;
@@ -197,10 +274,9 @@ function drawTiles(battle, now) {
 	}
 }
 
-// ── The sea block ───────────────────────────────────────────────────────────
+// ── The sea blocks ──────────────────────────────────────────────────────────
 
-function ensureBlock(THREE, scene) {
-	if (block && block.group.parent === scene) return block;
+function makeBlock(THREE, scene) {
 	const blockGroup = new THREE.Group();
 	blockGroup.name = 'seaBlock';
 	const Material = THREE.MeshPhongMaterial || THREE.MeshBasicMaterial;
@@ -218,18 +294,31 @@ function ensureBlock(THREE, scene) {
 	blockGroup.add(foam);
 	blockGroup.renderOrder = 902;
 	scene.add(blockGroup);
-	block = { group: blockGroup, lastIndex: -1, foam };
-	return block;
+	return { group: blockGroup, lastIndex: -1, foam };
 }
 
-function removeBlock() {
-	if (!block) return;
-	block.group.parent?.remove(block.group);
-	block.group.traverse((o) => {
+function ensureBlocks(THREE, scene, count) {
+	blocks = blocks.filter((b) => {
+		if (b.group.parent === scene) return true;
+		disposeBlock(b);
+		return false;
+	});
+	while (blocks.length > count) disposeBlock(blocks.pop());
+	while (blocks.length < count) blocks.push(makeBlock(THREE, scene));
+	return blocks;
+}
+
+function disposeBlock(b) {
+	b.group.parent?.remove(b.group);
+	b.group.traverse((o) => {
 		o.geometry?.dispose?.();
 		o.material?.dispose?.();
 	});
-	block = null;
+}
+
+function removeBlocks() {
+	for (const b of blocks) disposeBlock(b);
+	blocks = [];
 }
 
 function splashAt(THREE, scene, gameState, x, z) {
@@ -274,42 +363,56 @@ function clearSplashes() {
 
 const ease = (t) => t * t * (3 - 2 * t);
 
-/** Put the block where the sea is now: waiting at the start, gliding, or gone. */
-function drawBlock(battle, now) {
+/** Where the blocks wait during the calm: each front's first cell. */
+function startCells(battle) {
+	const plan = clientSeaPlan(battle.sea);
+	if (plan) {
+		const first = seaPlan.frontSlots(plan.outerBand, plan.fronts).slots[0];
+		return first.map(c => ({ x: battle.centre.x + c.dx, z: battle.centre.z + c.dz }));
+	}
+	const first = seaSpiral(battle.sea.outerBand).cells[0];
+	return [{ x: battle.centre.x + first.dx, z: battle.centre.z + first.dz }];
+}
+
+/** Put the blocks where the sea is now: waiting at the start, gliding, or gone. */
+function drawBlocks(battle, now) {
 	const THREE = getTHREE();
 	const scene = getScene();
 	const gameState = getGameState();
 	if (!THREE || !scene || !gameState || !battle.centre) return;
 	const sea = battle.sea;
-	if (now >= sea.endsAt) {
-		removeBlock();
+	if (seaKindOf(sea) === 'tide' || now >= sea.endsAt) {
+		removeBlocks();
 		return;
 	}
-	const b = ensureBlock(THREE, scene);
-	let x;
-	let z;
+	let spots;
 	if (now < sea.startsAt) {
-		// The calm: the block waits at the ring wall's northern edge.
-		const first = seaSpiral(sea.outerBand).cells[0];
-		x = battle.centre.x + first.dx;
-		z = battle.centre.z + first.dz;
+		// The calm: each block waits at its front's start on the ring wall.
+		spots = startCells(battle).map(c => ({ x: c.x, z: c.z, index: -1 }));
 	} else {
-		const at = seaBlockAt(battle, now);
-		if (!at) return;
-		// Each cell it reaches dissolves: splash where there was ground.
-		if (at.index !== b.lastIndex) {
-			if (b.lastIndex >= 0 && hasGround(gameState, at.x, at.z)) splashAt(THREE, scene, gameState, at.x, at.z);
-			b.lastIndex = at.index;
-		}
-		const g = ease(at.glide);
-		x = at.x + (at.nextX - at.x) * g;
-		z = at.z + (at.nextZ - at.z) * g;
+		const at = seaBlocksAt(battle, now);
+		if (at.length === 0) return;
+		spots = at.map((b) => {
+			const g = ease(b.glide);
+			return { x: b.x + (b.nextX - b.x) * g, z: b.z + (b.nextZ - b.z) * g, index: b.index, cellX: b.x, cellZ: b.z };
+		});
 	}
-	const abs = translatePosition({ x, z }, gameState, true);
-	// Base just under the water line, crest above the ground's top.
+	const list = ensureBlocks(THREE, scene, spots.length);
 	const bob = 0.06 * Math.sin(performance.now() / 260);
-	b.group.position.set(abs.x, SEA_SURFACE_Y + BLOCK_HEIGHT / 2 + bob, abs.z);
-	b.foam.material.opacity = 0.75 + 0.2 * Math.sin(performance.now() / 180);
+	spots.forEach((spot, i) => {
+		const b = list[i];
+		// Each cell it reaches dissolves: splash where there was ground.
+		if (spot.index >= 0 && spot.index !== b.lastIndex) {
+			if (b.lastIndex >= 0 && hasGround(gameState, spot.cellX, spot.cellZ)) {
+				splashAt(THREE, scene, gameState, spot.cellX, spot.cellZ);
+			}
+			b.lastIndex = spot.index;
+		}
+		const abs = translatePosition({ x: spot.x, z: spot.z }, gameState, true);
+		// Base just under the water line, crest above the ground's top.
+		b.group.position.set(abs.x, SEA_SURFACE_Y + BLOCK_HEIGHT / 2 + bob, abs.z);
+		b.foam.material.opacity = 0.75 + 0.2 * Math.sin(performance.now() / 180);
+	});
 }
 
 // ── The sea's edge ──────────────────────────────────────────────────────────
@@ -329,25 +432,43 @@ function edgeArc(THREE, material, radius, a, b) {
 }
 
 /**
- * The sea's edge right now: the block is working round band `b`, so the
- * part it has passed sits half a cell inside the band and the rest half
- * a cell outside, joined by a short step at the block.
+ * Where the sea's edge is now: `band` and how far round it each front
+ * has got (`f`, the first front's sweep fraction; the others are its
+ * rotated copies), or a full circle (Tide).
+ */
+function edgeState(battle, now) {
+	const sea = battle.sea;
+	const plan = clientSeaPlan(sea);
+	if (plan && plan.kind === seaPlan.KINDS.TIDE) {
+		const done = tideFloodsDone(battle, now);
+		if (done >= plan.outerBand + 1) return null;
+		return { band: plan.outerBand - done, f: 0, fronts: 1, step: false };
+	}
+	const fronts = plan ? plan.fronts : 1;
+	if (now < sea.startsAt) return { band: sea.outerBand, f: 0, fronts, step: false };
+	const at = seaBlocksAt(battle, now)[0];
+	if (!at) return null;
+	return { band: at.band, f: at.turn, fronts, step: true };
+}
+
+/**
+ * The sea's edge right now: each front is working round band `b`, so
+ * the part it has passed sits half a cell inside the band and the rest
+ * half a cell outside, joined by a short step at the block.
  */
 function drawEdge(battle, now) {
 	const THREE = getTHREE();
 	const scene = getScene();
 	const gameState = getGameState();
 	if (!THREE || !scene || !gameState || !battle.centre) return;
-	const sea = battle.sea;
-	const at = now < sea.startsAt ? null : seaBlockAt(battle, now);
-	if (now >= sea.startsAt && !at) {
+	const state = edgeState(battle, now);
+	if (!state) {
 		clearEdge();
 		return;
 	}
-	const band = at ? at.band : sea.outerBand;
-	const f = at ? at.turn : 0;
+	const { band, f, fronts, step } = state;
 	// Redraw only when the edge has visibly moved.
-	const key = `${band}:${Math.round(f * 240)}`;
+	const key = `${band}:${Math.round(f * 240)}:${fronts}`;
 	if (edge?.key === key && edge.group.parent === scene) return;
 	clearEdge();
 
@@ -359,18 +480,22 @@ function drawEdge(battle, now) {
 	edgeGroup.name = 'seaEdge';
 	const abs = translatePosition({ x: battle.centre.x, z: battle.centre.z }, gameState, true);
 	edgeGroup.position.set(abs.x, EDGE_Y, abs.z);
-	for (const mesh of [
-		edgeArc(THREE, material, band - 0.5, 0, f),
-		edgeArc(THREE, material, band + 0.5, f, 1),
-	]) {
-		if (mesh) edgeGroup.add(mesh);
-	}
-	if (at && band > 0) {
-		const step = new THREE.Mesh(new THREE.PlaneGeometry(EDGE_WIDTH, 1 + EDGE_WIDTH), material);
-		step.rotation.x = -Math.PI / 2;
-		step.rotation.z = -2 * Math.PI * f;
-		step.position.set(Math.sin(2 * Math.PI * f) * band, 0, -Math.cos(2 * Math.PI * f) * band);
-		edgeGroup.add(step);
+	for (let j = 0; j < fronts; j++) {
+		const a = j / fronts;
+		const at = a + f;
+		for (const mesh of [
+			edgeArc(THREE, material, band - 0.5, a, at),
+			edgeArc(THREE, material, band + 0.5, at, (j + 1) / fronts),
+		]) {
+			if (mesh) edgeGroup.add(mesh);
+		}
+		if (step && band > 0) {
+			const piece = new THREE.Mesh(new THREE.PlaneGeometry(EDGE_WIDTH, 1 + EDGE_WIDTH), material);
+			piece.rotation.x = -Math.PI / 2;
+			piece.rotation.z = -2 * Math.PI * at;
+			piece.position.set(Math.sin(2 * Math.PI * at) * band, 0, -Math.cos(2 * Math.PI * at) * band);
+			edgeGroup.add(piece);
+		}
 	}
 	edgeGroup.renderOrder = 901;
 	scene.add(edgeGroup);
@@ -385,7 +510,144 @@ function clearEdge() {
 	edge = null;
 }
 
-// ── Sinking the cells the block reaches ─────────────────────────────────────
+// ── Tide: the wall moving in, braces, floods and held waves ─────────────────
+
+/** A faint stone outline round the band about to become sea wall. */
+function drawWallHint(battle, now) {
+	const THREE = getTHREE();
+	const scene = getScene();
+	const gameState = getGameState();
+	if (!THREE || !scene || !gameState || !battle.centre) return;
+	const next = tideNextFlood(battle, now);
+	const band = next ? tideWallBandFor(battle, next.k) : null;
+	const hintMs = Math.min(WALL_HINT_MS, (Number(battle.sea.stepMs) || WALL_HINT_MS) / 2);
+	if (band === null || next.t - now > hintMs) {
+		clearWallHint();
+		return;
+	}
+	const key = `${band}`;
+	if (wallHint?.key === key && wallHint.group.parent === scene) {
+		wallHint.material.opacity = 0.25 + 0.15 * Math.sin(Date.now() / 300);
+		return;
+	}
+	clearWallHint();
+	const material = new THREE.MeshBasicMaterial({
+		color: WALL_HINT_COLOUR, transparent: true, opacity: 0.3,
+		side: THREE.DoubleSide, depthWrite: false,
+	});
+	const hint = new THREE.Group();
+	hint.name = 'seaWallHint';
+	const abs = translatePosition({ x: battle.centre.x, z: battle.centre.z }, gameState, true);
+	hint.position.set(abs.x, TILE_Y + 0.02, abs.z);
+	for (const radius of [band - 0.5, band + 0.5]) {
+		const mesh = edgeArc(THREE, material, radius, 0, 1);
+		if (mesh) hint.add(mesh);
+	}
+	hint.renderOrder = 901;
+	scene.add(hint);
+	wallHint = { group: hint, key, material };
+}
+
+function clearWallHint() {
+	if (!wallHint) return;
+	wallHint.group.parent?.remove(wallHint.group);
+	wallHint.group.traverse(o => { if (o.geometry) o.geometry.dispose(); });
+	wallHint.material?.dispose?.();
+	wallHint = null;
+}
+
+/** The wall cells rowers are shoring now (until their band floods). */
+export function activeShorers(battle, now) {
+	const sea = battle?.sea;
+	const plan = clientSeaPlan(sea);
+	if (!plan || plan.kind !== seaPlan.KINDS.TIDE || !Array.isArray(sea.shorers)) return [];
+	const done = tideFloodsDone(battle, now);
+	const highestDry = plan.outerBand - done;
+	return sea.shorers.filter(c => Number.isFinite(c.x) && Number.isFinite(c.z) && c.band <= highestDry);
+}
+
+/** Brown plank braces (two crossed planks) on every shored wall cell. */
+function drawBraces(battle, now) {
+	const THREE = getTHREE();
+	const scene = getScene();
+	const gameState = getGameState();
+	if (!THREE || !scene || !gameState) return;
+	const cells = activeShorers(battle, now);
+	const key = cells.map(c => `${c.x},${c.z}`).sort().join(';');
+	if (braces?.key === key && braces.group.parent === scene) return;
+	clearBraces();
+	if (cells.length === 0) return;
+	const Material = THREE.MeshLambertMaterial || THREE.MeshBasicMaterial;
+	const material = new Material({ color: BRACE_COLOUR });
+	const geometry = new THREE.BoxGeometry(1.0, 0.07, 0.13);
+	const bracesGroup = new THREE.Group();
+	bracesGroup.name = 'seaWallBraces';
+	for (const c of cells) {
+		const abs = translatePosition({ x: c.x, z: c.z }, gameState, true);
+		for (const angle of [Math.PI / 4, -Math.PI / 4]) {
+			const plank = new THREE.Mesh(geometry, material);
+			plank.rotation.y = angle;
+			plank.position.set(abs.x, BRACE_Y, abs.z);
+			bracesGroup.add(plank);
+		}
+	}
+	bracesGroup.renderOrder = 904;
+	scene.add(bracesGroup);
+	braces = { group: bracesGroup, key, material, geometry };
+}
+
+function clearBraces() {
+	if (!braces) return;
+	braces.group.parent?.remove(braces.group);
+	braces.geometry?.dispose?.();
+	braces.material?.dispose?.();
+	braces = null;
+}
+
+function totalHeld(sea) {
+	return seaHolds(sea).reduce((sum, h) => sum + (Number(h) > 0 ? Number(h) : 0), 0);
+}
+
+/**
+ * Tide: a flood came (splash on the band that went), or a wave was held
+ * back (the countdown jumps: an amber "+0:15", and a splash on the wall
+ * where the rowers are).
+ */
+function noteTide(battle, now, wallNow) {
+	const THREE = getTHREE();
+	const scene = getScene();
+	const gameState = getGameState();
+	const battleId = battle.id ?? battle.code ?? null;
+	const floods = tideFloodsDone(battle, now);
+	const held = totalHeld(battle.sea);
+	if (tideSeen.battleId !== battleId) {
+		tideSeen = { battleId, floods, held };
+		return;
+	}
+	if (held > tideSeen.held) {
+		holdNote = { text: `+${formatMinSec(held - tideSeen.held)}`, until: wallNow + HOLD_NOTE_MS };
+		if (THREE && scene && gameState) {
+			for (const c of activeShorers(battle, now).slice(0, TIDE_SPLASH_MAX)) splashAt(THREE, scene, gameState, c.x, c.z);
+		}
+	}
+	if (floods > tideSeen.floods && THREE && scene && gameState && battle.centre) {
+		const plan = clientSeaPlan(battle.sea);
+		const band = plan.outerBand - (floods - 1);
+		let n = 0;
+		for (const { dx, dz } of bandOffsets(plan.outerBand, band)) {
+			if (n >= TIDE_SPLASH_MAX) break;
+			const x = battle.centre.x + dx;
+			const z = battle.centre.z + dz;
+			if (!hasGround(gameState, x, z)) continue;
+			splashAt(THREE, scene, gameState, x, z);
+			n++;
+		}
+	}
+	tideSeen.floods = floods;
+	tideSeen.held = held;
+}
+
+// ── Sinking the cells the blocks reach ──────────────────────────────────────
 
 function isShipItem(item) {
 	return !!item && typeof item === 'object' && item.type === 'ship';
@@ -399,22 +661,49 @@ function holdsShip(cell) {
 }
 
 /**
- * Take the cells the block has reached (spiral index ≤ the block's at
+ * The sea's path as steps of cells (v1: one cell per step; Quick: K
+ * cells per step), the last step reached at server time `now`, and the
+ * step length. Tide: null (never sunk locally).
+ */
+function pathAt(battle, now) {
+	const sea = battle.sea;
+	const plan = clientSeaPlan(sea);
+	if (plan) {
+		if (plan.kind !== seaPlan.KINDS.FRONTS) return null;
+		return {
+			steps: seaPlan.frontSlots(plan.outerBand, plan.fronts).slots,
+			reached: seaPlan.frontsStepAt(plan, now),
+			stepMs: plan.stepMs,
+		};
+	}
+	if (!(sea.cellMs > 0)) return null;
+	const cells = seaSpiral(sea.outerBand).cells;
+	return {
+		steps: cells.map(c => [c]),
+		reached: Math.min(cells.length - 1, Math.floor((now - sea.startsAt) / sea.cellMs)),
+		stepMs: sea.cellMs,
+	};
+}
+
+/**
+ * Take the cells the blocks have reached (path step ≤ the blocks' at
  * server time `now`) off `board`, as the server does at the same moment.
- * Each cell goes once per battle; `rescanFrom` re-checks cells from that
+ * Each cell goes once per battle; `rescanFrom` re-checks steps from that
  * index on (an update may have put one back). Ship squares are left to
- * the server. Pure apart from `board` and the progress marker.
+ * the server, and Tide cells are never sunk here. Pure apart from
+ * `board` and the progress marker.
  * @returns {string[]} keys removed
  */
 export function sinkReachedCells(board, battle, now, { rescanFrom = null, pieces = null, piecesGone = null } = {}) {
 	const sea = battle?.sea;
 	const cells = board?.cells;
-	if (!sea || !battle.centre || !sea.cellMs || !cells || !Number.isFinite(now)) return [];
-	const path = seaSpiral(sea.outerBand).cells;
-	const reached = Math.min(path.length - 1, Math.floor((now - sea.startsAt) / sea.cellMs));
+	if (!sea || !battle.centre || !cells || !Number.isFinite(now)) return [];
+	const path = pathAt(battle, now);
+	if (!path) return [];
+	const { steps, reached } = path;
 	const battleId = battle.id ?? battle.code ?? null;
 	if (sunkThrough.battleId !== battleId) sunkThrough = { battleId, index: -1 };
-	const from = rescanFrom === null
+	const from = rescanFrom === null || !Number.isFinite(rescanFrom)
 		? sunkThrough.index + 1
 		: Math.max(0, Math.min(sunkThrough.index + 1, rescanFrom));
 	const gone = [];
@@ -423,13 +712,15 @@ export function sinkReachedCells(board, battle, now, { rescanFrom = null, pieces
 	// device. (A ship's square keeps its crew: the server sinks ships.)
 	const drowned = Array.isArray(pieces) && pieces.length > 0 ? new Set() : null;
 	for (let i = from; i <= reached; i++) {
-		const key = `${battle.centre.x + path[i].dx},${battle.centre.z + path[i].dz}`;
-		const cell = cells[key];
-		if (cell !== undefined && holdsShip(cell)) continue;
-		if (drowned) drowned.add(key);
-		if (cell === undefined) continue;
-		delete cells[key];
-		gone.push(key);
+		for (const c of steps[i]) {
+			const key = `${battle.centre.x + c.dx},${battle.centre.z + c.dz}`;
+			const cell = cells[key];
+			if (cell !== undefined && holdsShip(cell)) continue;
+			if (drowned) drowned.add(key);
+			if (cell === undefined) continue;
+			delete cells[key];
+			gone.push(key);
+		}
 	}
 	if (drowned && drowned.size > 0) {
 		for (let i = pieces.length - 1; i >= 0; i--) {
@@ -461,6 +752,25 @@ function cancelBoardRedraw() {
 }
 
 /**
+ * The server time the sea is drawn (and sunk) at. While the connection
+ * is down (`battle.seaHeld`, set by battleMode until the server has
+ * told us its sea again) the sea stands still at the moment the drop
+ * was noticed: a restarting server pauses its sea for the downtime, so
+ * running on here would sink ground (and pieces) the server still has.
+ * Exported for tests.
+ */
+export function seaClockNow(battle, nowArg) {
+	const live = serverNow(battle, nowArg);
+	const id = battle?.id ?? battle?.code ?? null;
+	if (!battle?.seaHeld) {
+		if (frozenAt && frozenAt.battleId === id) frozenAt = null;
+		return live;
+	}
+	if (!frozenAt || frozenAt.battleId !== id) frozenAt = { battleId: id, at: live };
+	return Math.min(live, frozenAt.at);
+}
+
+/**
  * Every server-stamped update: learn the server's clock from it, and
  * before it is drawn, keep the sea's cells sunk (the update redraws the
  * board, so ours can wait). Runs ahead of the game's own handler
@@ -478,8 +788,11 @@ export function onServerUpdate(event) {
 	if (!detail.board) return;
 	cancelBoardRedraw();
 	if (!battle?.sea || (battle.id ?? battle.code ?? null) !== sunkThrough.battleId) return;
-	const back = Math.ceil(RESINK_WINDOW_MS / battle.sea.cellMs);
-	sinkReachedCells(detail.board, battle, serverNow(battle), {
+	const now = seaClockNow(battle);
+	const path = pathAt(battle, now);
+	if (!path) return;
+	const back = Math.ceil(RESINK_WINDOW_MS / path.stepMs);
+	sinkReachedCells(detail.board, battle, now, {
 		rescanFrom: sunkThrough.index - back,
 		pieces: Array.isArray(detail.chessPieces) ? detail.chessPieces : null,
 	});
@@ -499,36 +812,48 @@ function frame() {
 		stopSeaOverlay();
 		return;
 	}
-	const now = serverNow(battle);
+	const now = seaClockNow(battle);
+	const tide = seaKindOf(battle.sea) === 'tide';
+	const wall = performance.now();
 	// Each part on its own: one failing (rendering not ready yet) must
 	// not freeze the others.
 	try {
-		drawBlock(battle, now);
+		drawBlocks(battle, now);
 		animateSplashes();
 	} catch (_e) { /* rendering not ready yet */ }
-	// The ground the block has reached goes now (after drawBlock, which
-	// splashes where there was ground).
-	try {
-		const piecesGone = [];
-		const cellsGone = sinkReachedCells(gameState.board, battle, now, {
-			pieces: Array.isArray(gameState.chessPieces) ? gameState.chessPieces : null,
-			piecesGone,
-		});
-		if (cellsGone.length > 0 || piecesGone.length > 0) scheduleBoardRedraw();
-	} catch (_e) { /* the server's update removes them */ }
-	const wall = performance.now();
+	// The ground the blocks have reached goes now (after drawBlocks, which
+	// splashes where there was ground). Never in Tide: the server decides.
+	if (!tide) {
+		try {
+			const piecesGone = [];
+			const cellsGone = sinkReachedCells(gameState.board, battle, now, {
+				pieces: Array.isArray(gameState.chessPieces) ? gameState.chessPieces : null,
+				piecesGone,
+			});
+			if (cellsGone.length > 0 || piecesGone.length > 0) scheduleBoardRedraw();
+		} catch (_e) { /* the server's update removes them */ }
+	}
 	if (wall - lastSlowFrame >= SLOW_FRAME_MS) {
 		lastSlowFrame = wall;
+		if (tide) {
+			try { noteTide(battle, now, wall); } catch (_e) { /* rendering not ready yet */ }
+		}
 		try {
-			const text = seaHudText(battle.sea, now);
+			const shown = seaHudText(battle.sea, now);
+			// Offline: the sea waits (seaClockNow), and says so.
+			const text = shown && battle.seaHeld ? `${shown} · ❄ paused` : shown;
 			if (text) {
 				const hud = ensureHud();
-				hud.textContent = text;
+				setHudText(hud, text, wall);
 				if (battle.edition === 'viking') keepClearOfActionStack(hud);
 			} else removeHud();
 		} catch (_e) { /* no document yet */ }
 		try { drawTiles(battle, now); } catch (_e) { /* rendering not ready yet */ }
 		try { drawEdge(battle, now); } catch (_e) { /* rendering not ready yet */ }
+		if (tide) {
+			try { drawWallHint(battle, now); } catch (_e) { /* rendering not ready yet */ }
+			try { drawBraces(battle, now); } catch (_e) { /* rendering not ready yet */ }
+		}
 	}
 	rafId = requestAnimationFrame(frame);
 }
@@ -548,10 +873,15 @@ export function stopSeaOverlay() {
 	}
 	clearTiles();
 	clearEdge();
-	removeBlock();
+	clearWallHint();
+	clearBraces();
+	removeBlocks();
 	clearSplashes();
 	cancelBoardRedraw();
 	sunkThrough = { battleId: null, index: -1 };
+	tideSeen = { battleId: null, floods: null, held: null };
+	holdNote = { text: '', until: 0 };
+	frozenAt = null;
 	if (group?.parent) group.parent.remove(group);
 	group = null;
 	removeHud();

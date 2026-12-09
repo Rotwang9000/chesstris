@@ -18,8 +18,8 @@
 'use strict';
 
 const cells = require('../game/cells');
-const { isInsidePlayArea, isInsideKeepOut } = require('./geometry');
-const { isSunk } = require('./sea');
+const { isInsidePlayArea, isInsideKeepOut, radialBand } = require('./geometry');
+const { isSunk, isTide, playRadiusAt } = require('./sea');
 
 /** The battle this player is seated in (via their player record), or null. */
 function seatBattleId(game, playerId) {
@@ -50,7 +50,8 @@ function ringItemUsableBy(game, item, playerId) {
  *
  *  • A seated player must keep every cell of the shape inside their
  *    arena's play area (the ring is the wall — you cannot build on or
- *    beyond it), and off cells the sea has already taken.
+ *    beyond it), off cells the sea has already taken and, in Tide,
+ *    inside the sea wall as it moves in (`sea_wall`).
  *  • Everyone else must stay out of every live arena's keep-out circle.
  *
  * @param {Object} game
@@ -62,6 +63,9 @@ function validateArenaBounds(game, playerId, shapeCells) {
 	const battle = activeBattleForSeat(game, playerId);
 
 	if (battle && battle.centre) {
+		const now = Date.now();
+		const tide = isTide(battle);
+		const wallRadius = tide ? playRadiusAt(battle, now) : Infinity;
 		for (const cell of shapeCells) {
 			if (!isInsidePlayArea(battle.centre, cell.x, cell.z, battle.playRadius)) {
 				return {
@@ -70,11 +74,18 @@ function validateArenaBounds(game, playerId, shapeCells) {
 					message: 'You cannot build outside the battle arena',
 				};
 			}
-			if (isSunk(battle, cell.x, cell.z)) {
+			if (isSunk(battle, cell.x, cell.z, now)) {
 				return {
 					valid: false,
 					reason: 'sunk_by_sea',
-					message: 'The sea has taken that ground',
+					message: tide ? 'The tide has taken that ground' : 'The sea has taken that ground',
+				};
+			}
+			if (radialBand(battle.centre, cell.x, cell.z) > wallRadius) {
+				return {
+					valid: false,
+					reason: 'sea_wall',
+					message: 'The sea wall stands there now',
 				};
 			}
 		}
