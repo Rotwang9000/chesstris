@@ -7,8 +7,11 @@
  *
  * The server sends `results` with `battle_finished` and `battle_seat_out`
  * (see server/battle/BattleManager.js `battleResults`):
- *   { durationMs, standings: [{ seatId, name, isAi, controlledBy, alive,
- *     forfeited, knockedOutBy, moves, captures, piecesLeft, place }] }
+ *   { durationMs, tiebreak?, standings: [{ seatId, name, isAi, controlledBy,
+ *     alive, forfeited, knockedOutBy, moves, captures, piecesLeft, place,
+ *     tied?, shoredMs? }] }
+ * (`tied`: kings that went under at the same moment share a place;
+ * `shoredMs`: Tide, how long that seat's rowers held the sea back.)
  *
  * This module only renders; battleMode.js decides when to show it and
  * what the buttons do.
@@ -87,6 +90,17 @@ function ordinal(n) {
 /** Server name for a king lost to the rising sea (results.knockedOutBy). */
 const SEA_NAME = 'the sea';
 
+/** Battles whose end is the sea's (Quick and Tide). */
+function isSeaMode(mode) {
+	return mode === 'quick' || mode === 'tide';
+}
+
+/** "+0:45" style: minutes and seconds. */
+function minSec(ms) {
+	const s = Math.max(0, Math.round((Number(ms) || 0) / 1000));
+	return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+}
+
 export function describeOutcome({ battle, results, mySeatId, mode = 'finished' }) {
 	const standings = results?.standings || [];
 	const mine = standings.find(r => r.seatId === mySeatId) || null;
@@ -104,7 +118,7 @@ export function describeOutcome({ battle, results, mySeatId, mode = 'finished' }
 		return { outcome: 'out', title: 'Knocked out', subtitle: `${how} ${placed}`.trim() };
 	}
 	if (battle?.winnerSeatId && battle.winnerSeatId === mySeatId) {
-		return { outcome: 'victory', title: 'Victory!', subtitle: battle.mode === 'quick' ? 'Last king above water.' : 'Last king standing.' };
+		return { outcome: 'victory', title: 'Victory!', subtitle: isSeaMode(battle.mode) ? 'Last king above water.' : 'Last king standing.' };
 	}
 	if (!battle?.winnerSeatId) {
 		if (results?.reason === 'timeout') {
@@ -115,7 +129,7 @@ export function describeOutcome({ battle, results, mySeatId, mode = 'finished' }
 		if (results?.reason === 'abandoned') {
 			return { outcome: 'draw', title: 'Battle called off', subtitle: 'Every player left or lost their connection, so nobody takes the arena.' };
 		}
-		const sea = results?.reason === 'sea' || drowned || battle?.mode === 'quick';
+		const sea = results?.reason === 'sea' || results?.tiebreak === 'drowned_together' || drowned || isSeaMode(battle?.mode);
 		return sea
 			? { outcome: 'draw', title: 'Swept away', subtitle: 'The last kings went under together. It’s a draw.' }
 			: { outcome: 'draw', title: 'A draw', subtitle: 'The last kings fell together. Nobody takes the arena.' };
@@ -143,15 +157,25 @@ function statusText(row, winnerSeatId) {
 /**
  * A draw shares first place among the kings still standing ("=1st"):
  * numbering them 1st and 2nd under "It's a draw" read as a winner after
- * all. (On time, the table really does go by pieces left.)
+ * all. (On time, the table really does go by pieces left.) Kings that
+ * went under at the same moment share their place too (`tied`, from
+ * the server): "=1st", "=3rd".
  */
-function placeLabel(row, results, battle) {
+export function placeLabel(row, results, battle) {
+	if (row.tied) return `=${ordinal(row.place)}`;
 	const draw = !battle?.winnerSeatId && results?.reason !== 'timeout';
 	if (draw && row.alive) {
 		const standing = (results?.standings || []).filter(r => r.alive);
 		if (standing.length > 1) return `=${ordinal(Math.min(...standing.map(r => r.place || 1)))}`;
 	}
 	return ordinal(row.place);
+}
+
+/** Tide: "⚓ Held back the sea +0:45" for each seat whose rowers did. */
+export function shoredLines(results) {
+	return (results?.standings || [])
+		.filter(r => Number(r.shoredMs) > 0)
+		.map(r => `⚓ ${r.name} held back the sea +${minSec(r.shoredMs)}`);
 }
 
 function renderStandings(results, battle, mySeatId) {
@@ -249,6 +273,7 @@ export function showBattleResults({ battle, results, mySeatId, mode = 'finished'
 	if (note) card.appendChild(el('div', {}, note, 'tx-results-meta tx-results-note'));
 
 	if (results?.standings?.length) card.appendChild(renderStandings(results, battle, mySeatId));
+	for (const line of shoredLines(results)) card.appendChild(el('div', {}, line, 'tx-results-meta tx-results-shored'));
 
 	const row = el('div', {}, '', 'tx-actions');
 	for (const action of actions) {

@@ -28,8 +28,8 @@
  *
  * This file is the source of a GENERATED client mirror
  * (public/js/battle/seaPlanClient.js, `npm run gen:sea-plan`): it must
- * stay dependency-free (no require) and end in a shorthand
- * `module.exports = { ... }`.
+ * stay dependency-free (no imports) and end in one shorthand exports
+ * object (see scripts/gen-sea-plan-client.js).
  */
 
 'use strict';

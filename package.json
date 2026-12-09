@@ -10,6 +10,7 @@
 		"build": "npm run build:client && npm run build:offline",
 		"build:client": "node scripts/build-client.js",
 		"gen:ship-rules": "node scripts/gen-ship-rules-client.js",
+		"gen:sea-plan": "node scripts/gen-sea-plan-client.js",
 		"build:offline": "node scripts/build-offline.js",
 		"build:app": "node scripts/build-app.js",
 		"build:android": "npm run build:app && npx cap sync android && cd android && ./gradlew bundleRelease assembleRelease",
