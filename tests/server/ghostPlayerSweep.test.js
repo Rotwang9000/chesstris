@@ -269,6 +269,35 @@ describe('GhostPlayerSweep', () => {
 		expect(world.players.p2).toBeDefined();
 	});
 
+	test('reapImmediately spares a real player a seat record names, even without the stamp', () => {
+		// A snapshot saved before `activeBattleId` was persisted: the guest
+		// mid-battle has no stamp and no world pieces. Reaping them at boot
+		// gave them a new identity on reconnect and the battle vanished
+		// from their screen (deploy restart, 2026-12-09).
+		const world = seed({ playerCount: 3 });
+		world.players.p2.battleId = 'ABC123';
+		world.players.p2.controlledBy = 'p1';         // p1 plays seat p2
+		// p3 is a genuine ghost.
+
+		const lifecycle = makeLifecycle();
+		const sweep = createGhostPlayerSweepService({
+			broadcaster: makeBroadcaster(),
+			persistence: makePersistence(),
+			lifecycleService: lifecycle,
+			aiRunner: makeAiRunner(),
+		});
+		const result = sweep.reapImmediately();
+		expect(result.removed).toEqual(['p3']);
+		expect(world.players.p1).toBeDefined();
+		expect(world.players.p1.eliminated).toBeFalsy();
+
+		// …and the live sweep leaves them be too.
+		const t0 = 9_000_000;
+		sweep.tick({ now: t0 });
+		sweep.tick({ now: t0 + NO_PIECES_GRACE_MS + REMOVAL_GRACE_MS + 2 });
+		expect(world.players.p1).toBeDefined();
+	});
+
 	test('stowed (dormant) kingdoms are never reaped, live or at boot', () => {
 		// Stowing lifts every piece off the board, so "0 pieces" is the
 		// expected state — not a ghost.

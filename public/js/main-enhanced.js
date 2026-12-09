@@ -355,6 +355,9 @@ function hasRecentModeSwitchState() {
 }
 
 let worldJoinPromise = null;
+// joinGame() may run more than once (a failed join is retried): its
+// connection watch must be registered only once.
+let worldConnectWatchWired = false;
 
 /**
  * Join the shared world exactly once (single-flight). Registered with
@@ -542,48 +545,22 @@ async function joinGame(gameId = null) {
 			return false;
 		}
 
-		// Set up connection status monitoring
-		NetworkManager.on('disconnect', () => {
-			showError('Lost connection to server. Attempting to reconnect...');
-			
-			// Set up progressive retry
-			let reconnectDelay = 2000;
-			const reconnectMaxDelay = 30000;
-			
-			const attemptReconnect = async () => {
-				try {
-					console.log(`Reconnection attempt, delay: ${reconnectDelay}ms`);
-					await NetworkManager.reconnect();
-					if (NetworkManager.isConnected()) {
-						hideError();
-						showToastNotification('Reconnected to server!');
-						
-						// Rejoin the game if we have a game ID
-						if (currentGameId) {
-							NetworkManager.joinGame(currentGameId);
-						}
-						return;
-					}
-				} catch (error) {
-					console.warn('Reconnection attempt failed:', error);
+		// Connection status: NetworkManager reconnects by itself, and
+		// enhanced-gameCore/networkEvents.js says so once ("Connection
+		// lost — reconnecting…" / "Reconnected!"), re-joins the world (a
+		// battle re-syncs instead) and re-syncs the board. This used to add
+		// a red error banner, a second reconnect loop, a second
+		// "Reconnected to server!" toast and a world re-join even in the
+		// middle of a battle — once more for every retried world join.
+		if (!worldConnectWatchWired) {
+			worldConnectWatchWired = true;
+			NetworkManager.on('connect', () => {
+				hideError();
+				if (!isGameStarted) {
+					joinGameAfterConnection(gameId);
 				}
-				
-				// Schedule next retry with increasing delay
-				reconnectDelay = Math.min(reconnectDelay * 1.5, reconnectMaxDelay);
-				setTimeout(attemptReconnect, reconnectDelay);
-			};
-			
-			// Start reconnection process
-			setTimeout(attemptReconnect, reconnectDelay);
-		});
-
-		NetworkManager.on('connect', () => {
-			hideError();
-			console.log('Reconnected to server');
-			if(!isGameStarted){
-				joinGameAfterConnection(gameId);
-			}
-		});
+			});
+		}
 
 		return joinGameAfterConnection(gameId);
 	} catch (error) {

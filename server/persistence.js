@@ -158,6 +158,11 @@ function buildSnapshot() {
 			// Dropping these on restart would orphan live arena seats.
 			battleId: p.battleId || null,
 			controlledBy: p.controlledBy || null,
+			// A REAL player's "holds a battle seat" stamp. Without it the
+			// boot ghost sweep reaped a guest mid-battle (no world pieces
+			// under the real id), and after a deploy they came back as a
+			// stranger with no seat: the battle vanished from their screen.
+			activeBattleId: p.activeBattleId || null,
 			// Hash of the owner's session secret (server/security/
 			// playerSession.js). Dropping it would make every guest
 			// unreclaimable after a restart.

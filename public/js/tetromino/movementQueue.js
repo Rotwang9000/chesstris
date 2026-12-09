@@ -292,6 +292,9 @@ function rejectionMessageForReason(response) {
 				message = 'Each block must connect through your cells back to your king — you cannot bridge across only enemy territory.';
 				rejectionEffect = FAILURE_EFFECTS.DISSOLVE_FALL;
 				break;
+			// (the server's own words, sent with its tetrominoFailed event:
+			// the same text shows as one toast)
+			case 'in_check': message = 'Your king is in check — resolve it before building.'; break;
 			default:
 				message = 'Placement rejected - tetromino exploded.';
 		}
@@ -404,6 +407,17 @@ function processPlaceTetromino() {
 							queueOperation(MOVEMENT_TYPES.PLACE, {});
 						}
 					}, Math.max(0, retryAfterMs));
+					return;
+				}
+
+				// Lost connection, not a refusal: no explosion for something
+				// the player didn't do wrong. The reconnect re-syncs the deal
+				// and the board (utils/reconnectRecovery.js). Only a reply
+				// that never came counts (`transport`); a refusal the
+				// server did send is shown as one.
+				if (response.transport === true) {
+					console.warn('Placement not confirmed (connection):', response.message);
+					processCleanup(response.message);
 					return;
 				}
 

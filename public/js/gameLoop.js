@@ -271,6 +271,10 @@ function tickTetrominoAutoFall() {
 	const tetro = gameState.currentTetromino;
 	if (!tetro) return false;
 	if (!tetro.fallStarted) return false;
+	// Offline: a drop can't reach the server, so the piece waits in the
+	// air instead of falling into a refusal (and a new piece, and
+	// another refusal…) every few seconds until the connection is back.
+	if (gameState.connectionLost) return false;
 	// Freeze auto-fall while the local player is the defender in a
 	// pending Check — they need their attention on the chess board,
 	// not on a piece dropping out from under them. The attacker and

@@ -31,9 +31,20 @@ const CONNECTION_TIMEOUT_MS = 10000; // 10 seconds
 const JOIN_GAME_TIMEOUT_MS = 15000;   // 15 seconds
 const LEAVE_GAME_TIMEOUT_MS = 3000;  // 3 seconds
 const MAX_RECONNECT_INTERVAL_MS = 30000; // 30 seconds
+// scheduleReconnect(): backing-off rounds, then one round this often
+// for as long as the page is open (it never gives up).
+export const FAST_RECONNECT_ROUNDS = 12;
+const RECONNECT_BASE_DELAY_MS = 2000;
+export const SLOW_RECONNECT_MS = 30000;
+// focus / visibilitychange / online retry at most this often.
+const RECONNECT_NUDGE_MIN_MS = 5000;
 const API_BASE_URL = '/api'; // Default to same-origin API
 const SOCKET_URL = ''; // Empty string means connect to the same server
 const POLL_INTERVAL = 5000; // 5 seconds
+// A request whose reply never comes (the socket dropped with it in
+// flight, or the server restarted) fails after this long instead of
+// waiting for ever.
+export const ACK_TIMEOUT_MS = 15000;
 
 export default class NetworkManager {
 	constructor() {
@@ -255,6 +266,7 @@ export default class NetworkManager {
 					this.state.isInitializing = false;
 					this.state.reconnectAttempts = 0;
 					this.state.connectionStatus = 'connected';
+					this._reconnectSucceeded();
 
 					this.emitEvent('connect', { connected: true, playerName: this.state.playerName, playerId: this.state.playerId || socket.id });
 
@@ -811,12 +823,17 @@ export default class NetworkManager {
 			console.error(`NetworkManager: Cannot send message ${eventType}, not connected`);
 			return Promise.reject({
 				message: 'Not connected to server',
-				reason: 'network_error'
+				reason: 'network_error',
+				transport: true,
 			});
 		}
 		
 		return new Promise((resolve, reject) => {
+			const pending = this._trackPendingRequest(eventType, reject);
 			this.state.socket.emit(eventType, data, (response) => {
+				// Already failed (connection lost / no reply in time): a
+				// late answer must not settle it twice.
+				if (!pending.settle()) return;
 				if (response && response.error) {
 					console.error(`NetworkManager: Error sending message ${eventType}:`, response.error);
 					
@@ -859,8 +876,14 @@ export default class NetworkManager {
 						errorLower.includes('occupied')
 					);
 
+					// The server answered, so this is never a network error
+					// (that label is for a reply that never came — see
+					// `transport` in _trackPendingRequest). A bare code such
+					// as 'in_check' / 'king_in_check' is its own reason.
+					const isCode = /^[a-z]+(_[a-z]+)+$/.test(errorText);
 					const reason = explicitReason
-						|| (isValidationError ? 'validation_error' : 'network_error');
+						|| (isValidationError ? 'validation_error'
+							: isCode ? errorText : 'server_error');
 
 					reject({
 						message: errorText,
@@ -875,6 +898,66 @@ export default class NetworkManager {
 	}
 
 	/**
+	 * Remember a request awaiting its reply. A socket that drops (or a
+	 * server that restarts) never answers it: the drop placement and
+	 * chess move then waited for ever, and their in-progress flags
+	 * (`isSubmittingTetrominoPlacement`, `processingMove`) refused every
+	 * later drop and move after the reconnect. It now fails on the
+	 * disconnect, or after ACK_TIMEOUT_MS, as a network error.
+	 * @private
+	 * @returns {{ settle: function(): boolean }} settle() is true the
+	 *   first time (the reply may be handled), false once failed.
+	 */
+	_trackPendingRequest(eventType, reject) {
+		if (!this._pendingRequests) this._pendingRequests = new Set();
+		const entry = { eventType, done: false, timer: null };
+		const finish = () => {
+			if (entry.done) return false;
+			entry.done = true;
+			clearTimeout(entry.timer);
+			this._pendingRequests.delete(entry);
+			return true;
+		};
+		entry.fail = (message) => {
+			if (!finish()) return;
+			// `transport`: no reply came (the connection went, or the
+			// server never answered). Only this reads "Connection lost";
+			// a reply the server did send carries `details` instead.
+			reject({ message, reason: 'network_error', transport: true, eventType });
+		};
+		entry.timer = setTimeout(() => entry.fail('No reply from the server (network timeout)'), ACK_TIMEOUT_MS);
+		this._pendingRequests.add(entry);
+		return { settle: finish };
+	}
+
+	/**
+	 * Fail every request still waiting for its reply (the connection
+	 * went: those replies will never come).
+	 * @private
+	 */
+	failPendingRequests(message = 'Connection lost (network)') {
+		if (!this._pendingRequests || this._pendingRequests.size === 0) return 0;
+		const entries = [...this._pendingRequests];
+		for (const entry of entries) entry.fail(message);
+		return entries.length;
+	}
+
+	/**
+	 * Ask the server for one full game-state snapshot (`game_update`
+	 * with `fullUpdate: true`, to this socket only). Updates are sent as
+	 * deltas against the previous broadcast, so after a reconnect —
+	 * above all one across a server restart — the client's board and
+	 * pieces lack whatever changed while it was away until it does.
+	 * @returns {boolean} whether the request went out
+	 */
+	requestFullState() {
+		const socket = this.state.socket;
+		if (!socket || !socket.connected || typeof socket.emit !== 'function') return false;
+		socket.emit('request_game_state', { playerId: this.getPlayerId() || 'me' });
+		return true;
+	}
+
+	/**
 	 * Submit a tetromino placement
 	 * @param {Object} tetromino - Tetromino data
 	 * @returns {Promise<Object>} - Promise that resolves to server response
@@ -884,7 +967,8 @@ export default class NetworkManager {
 			console.error('NetworkManager: Cannot submit tetromino placement, not connected');
 			return Promise.reject({
 				message: 'Not connected to server',
-				reason: 'network_error'
+				reason: 'network_error',
+				transport: true,
 			});
 		}
 		
@@ -944,9 +1028,14 @@ export default class NetworkManager {
 			}
 			
 			console.error('NetworkManager: Tetromino placement failed:', error);
+			// Only a reply that never came is a network error; one the
+			// server sent keeps its details (and is a refusal).
+			const answered = !!error?.details && !error?.transport;
 			return Promise.reject({
-				message: error.message || 'Network error during placement',
-				reason: 'network_error',
+				message: error?.message || 'Network error during placement',
+				reason: answered ? (error.reason || 'server_error') : 'network_error',
+				transport: !!error?.transport,
+				details: error?.details,
 				error: error
 			});
 		}
@@ -1162,6 +1251,8 @@ export default class NetworkManager {
 		console.warn('NetworkManager: Disconnected from server:', reason);
 
 		this.state.connectionStatus = 'disconnected';
+		// Replies in flight on the old socket will never arrive.
+		this.failPendingRequests();
 
 		this.emitEvent('disconnect', { reason });
 
@@ -1170,54 +1261,97 @@ export default class NetworkManager {
 	}
 
 	/**
-	 * Try to reconnect after a backoff (up to MAX_RECONNECT rounds).
+	 * Try to reconnect after a backoff, and keep trying until it works.
+	 * The first FAST_RECONNECT_ROUNDS back off from 2 s to 30 s (~4 min
+	 * in all); after that a round every SLOW_RECONNECT_MS for as long as
+	 * the page is open. It used to give up after those ~4 min, and the
+	 * only further attempt came from the browser's 'online' event, which
+	 * fires when the device's own network returns, not the server: a
+	 * deploy or outage longer than that left the page offline for good,
+	 * its falling piece frozen. Coming back to the tab (focus /
+	 * visibilitychange) or the device coming back online tries at once.
 	 * @private
 	 */
 	scheduleReconnect() {
+		this._reconnectWanted = true;
+		this._armReconnectNudges();
 		if (this._reconnectTimer) return; // a round is already waiting
-		const MAX_RECONNECT = 12;
-		const BASE_DELAY_MS = 2000;
-		// Rounds, not initialize() attempts (each round makes several,
-		// and they bump `reconnectAttempts` too): ~4 min of trying.
 		const attempt = (this._reconnectRound || 0) + 1;
-		if (attempt > MAX_RECONNECT) {
-			console.warn('NetworkManager: Max reconnection attempts reached');
-			this._reconnectRound = 0;
-			return;
-		}
 		this._reconnectRound = attempt;
-		const delay = Math.min(BASE_DELAY_MS * Math.pow(1.5, attempt - 1), 30000);
-		console.log(`NetworkManager: Reconnecting in ${Math.round(delay)}ms (attempt ${attempt}/${MAX_RECONNECT})`);
+		const delay = attempt > FAST_RECONNECT_ROUNDS
+			? SLOW_RECONNECT_MS
+			: Math.min(RECONNECT_BASE_DELAY_MS * Math.pow(1.5, attempt - 1), SLOW_RECONNECT_MS);
+		console.log(`NetworkManager: Reconnecting in ${Math.round(delay)}ms (round ${attempt})`);
 		this._reconnectTimer = setTimeout(() => {
 			this._reconnectTimer = null;
-			if (this.state.connectionStatus === 'connected') { this._reconnectRound = 0; return; }
+			if (this.state.connectionStatus === 'connected') { this._reconnectSucceeded(); return; }
 			// A failed round (the network still down) must schedule the
 			// next one: no socket means no further 'disconnect' event, and
 			// a blip longer than one round used to leave the page offline
 			// for good (a battle carried on without us, then ended).
-			const retry = () => {
-				if (this.isConnected() || this.state.connectionStatus === 'connected') return;
-				this.scheduleReconnect();
-			};
 			this.ensureConnected(this.state.playerName).then((ok) => {
-				if (ok) this._reconnectRound = 0;
-				else retry();
+				if (ok) this._reconnectSucceeded();
+				else this._retryReconnect();
 			}).catch(err => {
 				console.warn('NetworkManager: Reconnection attempt failed:', err);
-				retry();
+				this._retryReconnect();
 			});
 		}, delay);
-		// Back online: try at once rather than waiting out the backoff.
-		if (!this._onlineRetryArmed && typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
-			this._onlineRetryArmed = true;
-			window.addEventListener('online', () => {
-				if (this.isConnected() || this.state.connectionStatus === 'connected') return;
-				if (this.state.isInitializing) return;
-				this.state.reconnectAttempts = 0;
-				this._reconnectRound = 0;
-				this.ensureConnected(this.state.playerName)
-					.then((ok) => { if (!ok) this.scheduleReconnect(); })
-					.catch(() => this.scheduleReconnect());
+	}
+
+	/** @private */
+	_retryReconnect() {
+		if (this.isConnected() || this.state.connectionStatus === 'connected') {
+			this._reconnectSucceeded();
+			return;
+		}
+		this.scheduleReconnect();
+	}
+
+	/** @private */
+	_reconnectSucceeded() {
+		this._reconnectRound = 0;
+		this._reconnectWanted = false;
+	}
+
+	/**
+	 * Try at once, rather than waiting out the backoff, when the device
+	 * comes back online or the player comes back to the tab — but only
+	 * while a reconnect is wanted, not already under way, and not more
+	 * often than every RECONNECT_NUDGE_MIN_MS.
+	 * @private
+	 */
+	reconnectNow() {
+		if (!this._reconnectWanted) return false;
+		if (this.isConnected() || this.state.connectionStatus === 'connected') {
+			this._reconnectSucceeded();
+			return false;
+		}
+		if (this.state.isInitializing) return false;
+		const now = Date.now();
+		if (this._lastReconnectNudge && now - this._lastReconnectNudge < RECONNECT_NUDGE_MIN_MS) return false;
+		this._lastReconnectNudge = now;
+		if (this._reconnectTimer) { clearTimeout(this._reconnectTimer); this._reconnectTimer = null; }
+		this.state.reconnectAttempts = 0;
+		this._reconnectRound = 0;
+		this.ensureConnected(this.state.playerName)
+			.then((ok) => { if (ok) this._reconnectSucceeded(); else this._retryReconnect(); })
+			.catch(() => this._retryReconnect());
+		return true;
+	}
+
+	/** @private */
+	_armReconnectNudges() {
+		if (this._reconnectNudgesArmed) return;
+		this._reconnectNudgesArmed = true;
+		const nudge = () => this.reconnectNow();
+		if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+			window.addEventListener('online', nudge);
+			window.addEventListener('focus', nudge);
+		}
+		if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+			document.addEventListener('visibilitychange', () => {
+				if (document.visibilityState === 'visible') nudge();
 			});
 		}
 	}

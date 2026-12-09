@@ -37,7 +37,10 @@ const WING_COLOUR = 0xffffff;
 // a dropped or out-of-order event and would otherwise flap forever
 // (see player report: "queen on an island cell… won't stop flying
 // with wings").
-const MAX_AIRBORNE_MS = 6000;
+// (3 s, not 6: a knight left hovering on its wings for six seconds
+// after a clear the server called off — the board changed during the
+// flash — read as "floating", and could not be moved meanwhile.)
+const MAX_AIRBORNE_MS = 3000;
 
 const airbornePieces = new Map();
 let chessGroupRef = null;
@@ -282,6 +285,30 @@ export function liftAirbornePieces(pieceIds) {
 		});
 	}
 	ensureFlapTicker();
+}
+
+/**
+ * The outcomes to apply for a `row_cleared`: the server's, plus a
+ * "landed" for every piece that took off for this clear (`liftedIds`,
+ * its `airbornePieceIds`) but has no outcome — its line was not cleared
+ * after all (the board changed during the flash), so it never left its
+ * square. It used to hover until the watchdog brought it down.
+ * @param {Array} outcomes settleOutcomes
+ * @param {Array} liftedIds airbornePieceIds
+ * @returns {Array}
+ */
+export function outcomesWithUnclaimedLanded(outcomes, liftedIds) {
+	const list = Array.isArray(outcomes) ? outcomes.filter(Boolean) : [];
+	if (!Array.isArray(liftedIds) || liftedIds.length === 0) return list;
+	const claimed = new Set(list.map(o => String(o.pieceId)));
+	const extra = [];
+	for (const id of liftedIds) {
+		const key = String(id);
+		if (claimed.has(key)) continue;
+		claimed.add(key);
+		extra.push({ pieceId: key, outcome: 'landed' });
+	}
+	return list.concat(extra);
 }
 
 /**
