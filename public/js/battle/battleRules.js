@@ -73,7 +73,7 @@ export function isRingItemUsable(gameState, item) {
 export function isCellInsideOwnArena(gameState, x, z) {
 	const battle = getActiveBattle(gameState);
 	if (!battle || !battle.centre) return true;
-	const now = serverNow(battle);
+	const now = seaTimeAt(battle.sea, serverNow(battle));
 	if (radialBand(battle.centre, x, z) > playRadiusAt(battle, now)) return false;
 	return seaSinkAt(battle, x, z) > now;
 }
@@ -118,12 +118,25 @@ export function seaKindOf(sea) {
 	return sea && sea.cellMs > 0 && Number.isFinite(sea.startsAt) ? 'spiral' : null;
 }
 
+/**
+ * The sea's own clock at server time `now` — mirrors server sea.seaClock.
+ * Sudden death halts the sea by moving every sink time on by its length
+ * up front, cells already gone included; while it runs (`suddenDeath`
+ * with no outcome yet) the sea stands where it halted, which on that
+ * shifted schedule is its end (`endsAt`).
+ */
+export function seaTimeAt(sea, now) {
+	const sd = sea && sea.suddenDeath;
+	if (!sd || sd.outcome || !Number.isFinite(sd.endsAt)) return now;
+	return now < sd.endsAt ? sd.endsAt : now;
+}
+
 /** Placement radius at server time `now`: inside the Tide's sea wall, else the arena. */
 export function playRadiusAt(battle, now) {
 	const full = battlePlayRadius(battle);
 	const plan = clientSeaPlan(battle?.sea);
 	if (!plan || plan.kind !== seaPlan.KINDS.TIDE) return full;
-	return seaPlan.tidePlayRadiusAt(plan, seaHolds(battle.sea), now, full);
+	return seaPlan.tidePlayRadiusAt(plan, seaHolds(battle.sea), seaTimeAt(battle.sea, now), full);
 }
 
 /** Tide: the next flood after server time `now` ({k, band, t}), or null. */

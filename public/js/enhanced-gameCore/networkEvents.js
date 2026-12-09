@@ -470,6 +470,28 @@ function handlePawnDetonation(payload) {
 	} catch (_) { /* toast is best-effort */ }
 }
 
+/**
+ * What a `king_detonation` means for this page: is it in view (this
+ * battle, or the world while in the world), and what toast, if any.
+ * A battle king the sea took is not "detonated": the battle's own
+ * "🌊 The sea took …'s king!" (and the out card) says what happened.
+ * @returns {{ inView: boolean, toast: { text: string, options: Object } | null }}
+ */
+export function detonationNotice(gameState, payload) {
+	const localId = gameState?.localPlayerId;
+	const isLocal = !!(localId && payload?.playerId && String(payload.playerId) === String(localId));
+	if (!isLocal && !isEventInCurrentView(gameState, [payload?.playerId])) return { inView: false, toast: null };
+	const reason = String(payload?.reason || '').toLowerCase();
+	if (reason.includes('fell_to_water') && String(payload?.playerId || '').startsWith('battle-')) {
+		return { inView: true, toast: null };
+	}
+	if (isLocal) return { inView: true, toast: { text: 'Your king has detonated!', options: { variant: 'alert', duration: 6000 } } };
+	if (reason.startsWith('ai_')) {
+		return { inView: true, toast: { text: 'A bot was down to its lone king — its kingdom crumbles.', options: { duration: 4500 } } };
+	}
+	return { inView: true, toast: { text: 'An opponent detonated their king!', options: { duration: 4500 } } };
+}
+
 function handleKingDetonation(payload, { showGameOverPulseOverlay }) {
 	try {
 		if (!payload || !Array.isArray(payload.explosionSequence)) return;
@@ -496,19 +518,13 @@ function handleKingDetonation(payload, { showGameOverPulseOverlay }) {
 		const localId = gameState.localPlayerId;
 		const isLocalDetonation = localId && payload.playerId && String(payload.playerId) === String(localId);
 
-		// Always announce — every player on the board should see the king
-		// going up in a fireball, not just the unlucky one whose king it is.
+		// Another arena's king — or a battle's, seen from the world — is not
+		// news here (the server sends every detonation to the whole world).
+		const notice = detonationNotice(gameState, payload);
+		if (!notice.inView) return;
 		try {
-			if (typeof showToastMessage === 'function') {
-				const reason = String(payload?.reason || '').toLowerCase();
-				const isAi = reason.startsWith('ai_');
-				if (isLocalDetonation) {
-					showToastMessage('Your king has detonated!', { variant: 'alert', duration: 6000 });
-				} else if (isAi) {
-					showToastMessage('A bot was down to its lone king — its kingdom crumbles.', { duration: 4500 });
-				} else {
-					showToastMessage('An opponent detonated their king!', { duration: 4500 });
-				}
+			if (notice.toast && typeof showToastMessage === 'function') {
+				showToastMessage(notice.toast.text, notice.toast.options);
 			}
 		} catch (_) { /* toast is best-effort */ }
 

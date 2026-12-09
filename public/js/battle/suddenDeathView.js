@@ -12,6 +12,8 @@
  * a restart (a fresher sea).
  */
 
+import { seaTimeAt } from './battleRules.js';
+
 const FLASH_ID = 'tetches-sudden-death-flash';
 const FLASH_MS = 2600;
 
@@ -39,13 +41,18 @@ function clock(ms) {
  * and where it picks up again if the armies are level.
  */
 export function seaDrawTime(sea, now) {
-	return suddenDeathRunning(sea, now) ? Math.max(now, sea.suddenDeath.endsAt) : now;
+	return seaTimeAt(sea, now);
 }
 
-/** The HUD line while it runs, or '' (the sea's own line then). */
-export function suddenDeathHudText(sea, now) {
+/**
+ * The HUD line while it runs, or '' (the sea's own line then). `compact`
+ * (phones, landscape phones): the short form, so the clock never falls
+ * off the end of a narrow banner.
+ */
+export function suddenDeathHudText(sea, now, { compact = false } = {}) {
 	if (!suddenDeathRunning(sea, now)) return '';
-	return `${SUDDEN_DEATH_TITLE} · ${clock(sea.suddenDeath.endsAt - now)}`;
+	const left = clock(sea.suddenDeath.endsAt - now);
+	return compact ? `⚔ Sudden death · ${left}` : `${SUDDEN_DEATH_TITLE} · ${left}`;
 }
 
 /** Big, brief, centred: sudden death has begun. */
@@ -90,18 +97,30 @@ export function flashSuddenDeath(doc = (typeof document !== 'undefined' ? docume
 
 /**
  * A battle's sea changed (`battle_sea`, a reconnect, a fresher record):
- * say what sudden death just did. Each start is flashed once per page.
+ * say what sudden death just did. A battle has at most one sudden death,
+ * so its start is flashed once per battle — kept in sessionStorage too,
+ * so a restart (its clock moves) or a reload into a new build mid-way
+ * doesn't flash it again.
  * @returns {'started'|'level'|null}
  */
+const FLASHED_KEY = 'tetches-sudden-death-flashed:';
 const announced = new Set();
+function alreadyFlashed(battleId) {
+	if (announced.has(battleId)) return true;
+	try { return !!globalThis.sessionStorage?.getItem(FLASHED_KEY + battleId); } catch (_e) { return false; }
+}
+function markFlashed(battleId) {
+	announced.add(battleId);
+	try { globalThis.sessionStorage?.setItem(FLASHED_KEY + battleId, '1'); } catch (_e) { /* private mode */ }
+}
 export function noteSuddenDeathChange(battleId, previous, next, { flash = flashSuddenDeath, toast = null } = {}) {
 	const was = previous && previous.suddenDeath;
 	const sd = next && next.suddenDeath;
 	if (!sd) return null;
-	const key = `${battleId}:${sd.startedAt}`;
+	const key = String(battleId);
 	if (!sd.outcome) {
-		if (announced.has(key)) return null;
-		announced.add(key);
+		if (alreadyFlashed(key)) return null;
+		markFlashed(key);
 		// (a page arriving with seconds left still gets the HUD countdown)
 		try { flash(); } catch (_e) { /* no document */ }
 		return 'started';
@@ -113,8 +132,16 @@ export function noteSuddenDeathChange(battleId, previous, next, { flash = flashS
 	return null;
 }
 
+/** "14–11" (or "14–11–9"): the deciding scores, best first. */
+function tally(scores) {
+	const values = Object.values(scores || {}).map(Number).filter(Number.isFinite).sort((a, b) => b - a);
+	return values.length >= 2 ? values.join('–') : '';
+}
+
 /**
  * The results card's line for a battle sudden death decided, or null.
+ * The server sends `results.suddenDeath = { outcome, scores? }` (scores:
+ * { material, captures, moves }, each { seatId: n }) and `tiebreak`.
  * @param {Object} results  `battle_finished` results ({ reason, tiebreak })
  * @param {string} winnerName
  * @param {boolean} isMe     the viewer won
@@ -122,12 +149,37 @@ export function noteSuddenDeathChange(battleId, previous, next, { flash = flashS
 export function suddenDeathOutcomeLine(results, winnerName, isMe) {
 	if (results?.reason !== 'sudden_death') return null;
 	const who = isMe ? 'You' : (winnerName || 'Someone');
-	if (results.tiebreak === 'first_capture') return `${who} took the first piece in sudden death.`;
-	if (results.tiebreak === 'material') return `${who} won on material after sudden death.`;
-	return null;
+	const scores = results.suddenDeath?.scores || null;
+	const by = (key) => {
+		const t = tally(scores?.[key] || (key === 'material' ? results.material : null));
+		return t ? ` (${t})` : '';
+	};
+	switch (results.tiebreak) {
+		case 'first_capture': return `${who} took the first piece in sudden death.`;
+		case 'material': return `${who} won on material after sudden death${by('material')}.`;
+		case 'captures': return `${who} won sudden death on captures${by('captures')} — the armies were level.`;
+		case 'moves': return `${who} won sudden death on moves${by('moves')} — armies and captures were level.`;
+		default: return null;
+	}
+}
+
+/** The draw card's line when sudden death ended level and the sea took the last kings, or null. */
+export function suddenDeathLevelDrawLine(results) {
+	const level = results?.suddenDeath?.outcome === 'level'
+		|| (!results?.suddenDeath && results?.material && results?.tiebreak === 'drowned_together');
+	if (!level) return null;
+	const kings = (results?.standings || []).length > 2 ? 'the last kings' : 'both kings';
+	return `Sudden death ended level — the sea took ${kings} together.`;
 }
 
 /** Tests. */
 export function resetSuddenDeathView() {
 	announced.clear();
+	try {
+		const store = globalThis.sessionStorage;
+		for (let i = store.length - 1; i >= 0; i--) {
+			const k = store.key(i);
+			if (k && k.startsWith(FLASHED_KEY)) store.removeItem(k);
+		}
+	} catch (_e) { /* no storage */ }
 }

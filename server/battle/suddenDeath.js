@@ -14,9 +14,14 @@
  *   • the first capture of an enemy piece by any of those seats wins the
  *     battle outright ('first_capture');
  *   • no capture before the clock runs out: the biggest army wins
- *     (P1 N3 B3 R5 Q9, king 0) ('material');
- *   • exactly level: the sea resumes from where it halted, and kings it
- *     takes together still draw.
+ *     (P1 N3 B3 R5 Q9, king 0) ('material'); armies level, the most
+ *     captures made in the battle ('captures'); then the most moves
+ *     ('moves');
+ *   • level on all three: the sea resumes from where it halted, and kings
+ *     it takes together still draw.
+ *
+ * Only captures between seats still in the sudden death count (a stray
+ * piece of a seat already out is no rival).
  *
  * Once per battle. The halt is `sea.pauseSea(battle, duration)` taken up
  * front: every later sink time moves by the duration, so the sea picks up
@@ -29,7 +34,11 @@
  *     seats: [seatId],          the seats in it (every king standing)
  *     winnerSeatId,             the first capture's seat, once there is one
  *     outcome                   null while running; 'first_capture' |
- *                               'material' | 'level' once settled
+ *                               'material' | 'captures' | 'moves' |
+ *                               'level' once settled (or the reason the
+ *                               battle ended some other way meanwhile)
+ *     scores                    on time: { material, captures, moves },
+ *                               each { seatId: n }
  *   }
  */
 
@@ -47,7 +56,12 @@ const SUDDEN_DEATH = Object.freeze({
 /** Material for the "biggest army" decider. Kings count nothing. */
 const PIECE_VALUES = Object.freeze({ PAWN: 1, KNIGHT: 3, BISHOP: 3, ROOK: 5, QUEEN: 9, KING: 0 });
 
-const OUTCOMES = Object.freeze({ FIRST_CAPTURE: 'first_capture', MATERIAL: 'material', LEVEL: 'level' });
+const OUTCOMES = Object.freeze({
+	FIRST_CAPTURE: 'first_capture', MATERIAL: 'material', CAPTURES: 'captures', MOVES: 'moves', LEVEL: 'level',
+});
+
+/** On time, these decide in turn: the first with one seat on top wins. */
+const ON_TIME_ORDER = Object.freeze([OUTCOMES.MATERIAL, OUTCOMES.CAPTURES, OUTCOMES.MOVES]);
 
 /** Sudden death's length for this battle (a playtest sea runs it faster). */
 function durationFor(battle) {
@@ -110,7 +124,10 @@ function noteCapture(battle, captorId, victimOwner, now) {
 	const sd = battle.suddenDeath;
 	if (sd.winnerSeatId) return false;
 	const captor = String(captorId);
-	if (!sd.seats.includes(captor) || String(victimOwner) === captor) return false;
+	const victim = String(victimOwner);
+	// (between the seats still in it: a stray piece of a seat already out
+	// is no rival)
+	if (!sd.seats.includes(captor) || !sd.seats.includes(victim) || victim === captor) return false;
 	if (!(now <= sd.endsAt)) return false;
 	sd.winnerSeatId = captor;
 	sd.decidedAt = now;
@@ -130,15 +147,41 @@ function materialBySeat(chessPieces, seatIds) {
 	return out;
 }
 
-/** The one seat with the most material, or null when the top is shared. */
-function materialWinner(material) {
+/** The one seat with the highest score, or null when the top is shared. */
+function soleTop(scores) {
 	let best = null;
 	let bestValue = -Infinity;
 	let shared = false;
-	for (const [seatId, value] of Object.entries(material || {})) {
+	for (const [seatId, value] of Object.entries(scores || {})) {
 		if (value > bestValue) { best = seatId; bestValue = value; shared = false; } else if (value === bestValue) shared = true;
 	}
 	return shared ? null : best;
+}
+
+/** The one seat with the most material, or null when the top is shared. */
+const materialWinner = soleTop;
+
+/**
+ * The clock ran out: material, then captures, then moves.
+ * @param {{material:Object, captures:Object, moves:Object}} scores
+ * @returns {{by:string, winnerSeatId:string}|null} null: level on all three
+ */
+function decideOnTime(scores) {
+	for (const by of ON_TIME_ORDER) {
+		const winnerSeatId = soleTop(scores && scores[by]);
+		if (winnerSeatId) return { by, winnerSeatId };
+	}
+	return null;
+}
+
+/** Order two seats by the on-time scores (best first), for the standings. */
+function compareOnTime(scores, a, b) {
+	for (const by of ON_TIME_ORDER) {
+		const s = (scores && scores[by]) || {};
+		const diff = (Number(s[String(b)]) || 0) - (Number(s[String(a)]) || 0);
+		if (diff) return diff;
+	}
+	return 0;
 }
 
 /** What clients are told (inside the battle's public sea). */
@@ -167,6 +210,7 @@ module.exports = {
 	SUDDEN_DEATH,
 	PIECE_VALUES,
 	OUTCOMES,
+	ON_TIME_ORDER,
 	durationFor,
 	isActive,
 	dueToStart,
@@ -174,6 +218,8 @@ module.exports = {
 	noteCapture,
 	materialBySeat,
 	materialWinner,
+	decideOnTime,
+	compareOnTime,
 	publicSuddenDeath,
 	shiftClock,
 };

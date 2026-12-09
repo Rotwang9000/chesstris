@@ -137,21 +137,36 @@ describe('offline engine bundle', () => {
 		expect(finished).toBeDefined();
 		const { battle } = finished.args[0];
 		expect(battle.status).toBe('finished');
-		// The sea is symmetric now: an idle king drowns with a bot king
-		// that never got off its square (a draw, "drowned together"), or
-		// the bot outlasts it (it walks its king inward when it can, but
-		// at 5× sea speed it gets few moves). Never the idle human.
+		// The sea is symmetric, so the bot's few moves decide it. The sea
+		// takes one king first — the bot's, if it stepped onto earlier-
+		// sinking ground, or the idle one — and the later one wins (both
+		// can go in one sea tick; outAt is when each sank). Or both kings
+		// would sink at the same moment and sudden death decides it: a
+		// first capture, or on time material → captures → moves (the bot
+		// may have lost pieces to the sea, so the idle side can win on
+		// material). Only a sudden death that ends dead level lets the sea
+		// take both together: a draw.
 		const { results } = finished.args[0];
-		const me = results.standings.find(x => !x.isAi);
-		expect(me.knockedOutBy).toBe('the sea');
-		if (battle.winnerSeatId) {
-			expect(battle.winnerSeatId).not.toBe(me.seatId);
+		if (process.env.DEBUG_OFFLINE) {
+			process.stdout.write(`RESULT ${results.reason} ${results.suddenDeath?.outcome || ''} ${JSON.stringify({ t: results.tiebreak, w: battle.winnerSeatId, s: results.standings.map(r => [r.seatId.slice(-2), r.isAi, r.alive, r.knockedOutBy, r.outAt, r.place]) })}\n`);
+		}
+		const winner = results.standings.find(r => r.seatId === battle.winnerSeatId);
+		const losers = results.standings.filter(r => r.seatId !== battle.winnerSeatId);
+		if (results.reason === 'sudden_death') {
+			expect(['first_capture', 'material', 'captures', 'moves']).toContain(results.suddenDeath.outcome);
+			expect(winner.alive).toBe(true);
+			expect(winner.place).toBe(1);
+		} else if (winner) {
+			expect(winner.place).toBe(1);
+			expect(losers.every(r => !r.alive && r.knockedOutBy === 'the sea')).toBe(true);
+			if (!winner.alive) {
+				expect(winner.knockedOutBy).toBe('the sea');
+				expect(losers.every(r => r.outAt < winner.outAt)).toBe(true);
+			}
 		} else {
 			expect(results.tiebreak).toBe('drowned_together');
-			expect(results.standings.every(r => r.place === 1 && r.tied)).toBe(true);
-		}
-		if (process.env.DEBUG_OFFLINE) {
-			process.stdout.write(`WINNER ${battle.winnerSeatId ? 'bot' : 'draw'}\n`);
+			expect(results.suddenDeath.outcome).toBe('level');
+			expect(results.standings.every(r => r.place === 1 && r.tied && r.knockedOutBy === 'the sea')).toBe(true);
 		}
 		// Everything crossing to the page is plain JSON.
 		for (const m of posted) expect(() => JSON.stringify(m)).not.toThrow();

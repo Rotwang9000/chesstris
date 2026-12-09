@@ -14,7 +14,9 @@ const TetrominoManager = require('../../server/game/TetrominoManager');
 const pieces = require('../../server/game/pieces');
 const sea = require('../../server/battle/sea');
 const suddenDeath = require('../../server/battle/suddenDeath');
-const { triageForSea } = require('../../server/ai/actions');
+const { triageForSea, createAiActions } = require('../../server/ai/actions');
+const { createAiRunner } = require('../../server/ai/runner');
+const battleRules = require('../../server/battle/rules');
 const { createBattleManager } = require('../../server/battle/BattleManager');
 
 const { SUDDEN_DEATH } = suddenDeath;
@@ -47,6 +49,31 @@ describe('suddenDeath helpers', () => {
 		expect(suddenDeath.materialWinner(material)).toBe('b');
 		expect(suddenDeath.materialWinner({ a: 10, b: 10 })).toBeNull();
 		expect(suddenDeath.materialWinner({ a: 10, b: 10, c: 12 })).toBe('c');
+	});
+
+	test('on time: material, then captures, then moves; level on all three is no winner', () => {
+		const scores = (material, captures, moves) => ({ material, captures, moves });
+		expect(suddenDeath.decideOnTime(scores({ a: 9, b: 5 }, { a: 0, b: 9 }, { a: 0, b: 9 })))
+			.toEqual({ by: 'material', winnerSeatId: 'a' });
+		expect(suddenDeath.decideOnTime(scores({ a: 9, b: 9 }, { a: 2, b: 3 }, { a: 50, b: 1 })))
+			.toEqual({ by: 'captures', winnerSeatId: 'b' });
+		expect(suddenDeath.decideOnTime(scores({ a: 9, b: 9 }, { a: 3, b: 3 }, { a: 40, b: 38 })))
+			.toEqual({ by: 'moves', winnerSeatId: 'a' });
+		expect(suddenDeath.decideOnTime(scores({ a: 9, b: 9 }, { a: 3, b: 3 }, { a: 40, b: 40 }))).toBeNull();
+		// Standings: the same order.
+		const s3 = scores({ a: 9, b: 4, c: 4 }, { a: 0, b: 1, c: 2 }, { a: 0, b: 0, c: 0 });
+		expect(['b', 'a', 'c'].sort((x, y) => suddenDeath.compareOnTime(s3, x, y))).toEqual(['a', 'c', 'b']);
+	});
+
+	test('only a capture between seats still in it counts', () => {
+		const battle = {};
+		suddenDeath.begin(battle, ['a', 'b'], 1000);
+		expect(suddenDeath.noteCapture(battle, 'a', 'c', 2000)).toBe(false);   // c: out already
+		expect(suddenDeath.noteCapture(battle, 'c', 'a', 2000)).toBe(false);
+		expect(suddenDeath.noteCapture(battle, 'a', 'a', 2000)).toBe(false);
+		expect(battle.suddenDeath.winnerSeatId).toBeNull();
+		expect(suddenDeath.noteCapture(battle, 'b', 'a', 2000)).toBe(true);
+		expect(battle.suddenDeath.winnerSeatId).toBe('b');
 	});
 
 	test('a playtest sea runs it faster, never under 10 s', () => {
@@ -293,6 +320,145 @@ describe('BattleManager — sudden death', () => {
 		expect(battle.status).toBe('active');
 		expect(battle.suddenDeath.outcome).toBeNull();
 	});
+
+	test('the halted sea keeps the ground it took: drowned squares stay water for placement and Tide\'s wall', () => {
+		const battle = start();
+		const [a] = battle.seats;
+		const t = sinkOf(battle, a);
+		const now = t - SUDDEN_DEATH.LEAD_MS + 100;
+		// A square that went under 20 s before sudden death.
+		const gone = sea.cellsSunkBy(battle, now).find(c => c.t > now - 25000 && c.t < now - 15000);
+		expect(gone).toBeDefined();
+		expect(sea.isSunk(battle, gone.x, gone.z, now)).toBe(true);
+		manager.seaTick({ now });
+		expect(battle.suddenDeath).toBeDefined();
+		for (const at of [now, now + 30000, now + 59000]) {
+			expect(sea.seaClock(battle, at)).toBe(battle.suddenDeath.endsAt);
+			expect(sea.isSunk(battle, gone.x, gone.z, at)).toBe(true);
+		}
+		const nowSpy = jest.spyOn(Date, 'now').mockReturnValue(now + 30000);
+		const placed = battleRules.validateArenaBounds(world(), a.seatId, [{ x: gone.x, z: gone.z }]);
+		nowSpy.mockRestore();
+		expect(placed).toMatchObject({ valid: false, reason: 'sunk_by_sea' });
+		// …and the kings' squares (due 3 s after the halt) are still land.
+		expect(sea.isSunk(battle, kingOf(a).position.x, kingOf(a).position.z, now + 59000)).toBe(false);
+	});
+
+	test('Tide: the sea wall stays where it stood through sudden death', () => {
+		const battle = start('tide');
+		const t = sinkOf(battle, battle.seats[0]);
+		const before = sea.playRadiusAt(battle, t - 1000);
+		manager.seaTick({ now: t - 1000 });
+		expect(battle.suddenDeath).toBeDefined();
+		expect(sea.playRadiusAt(battle, t - 1000)).toBe(before);
+		expect(sea.playRadiusAt(battle, t + 40000)).toBe(before);
+	});
+
+	test('started at the last moment and settled a tick late: the decider still sees the board as it stood', () => {
+		const battle = start();
+		const [a, b] = battle.seats;
+		const t = sinkOf(battle, a);
+		manager.seaTick({ now: t - 100 });
+		expect(battle.suddenDeath).toBeDefined();
+		const level = suddenDeath.materialBySeat(world().chessPieces, [a.seatId, b.seatId]);
+		const loser = level[a.seatId] <= level[b.seatId] ? a : b;
+		pieces.removePiece(world(), pieceOf(loser, 'PAWN'), { reason: pieces.REMOVAL_REASONS.FELL_TO_WATER });
+		manager.seaTick({ now: battle.suddenDeath.endsAt + 150 });
+		expect(battle.status).toBe('finished');
+		expect(finishedEvent().payload.reason).toBe('sudden_death');
+		expect(finishedEvent().payload.results.tiebreak).toBe('material');
+		expect(kingOf(a)).toBeDefined();
+		expect(kingOf(b)).toBeDefined();
+	});
+
+	test('a king taken in sudden death: the sweep getting there first still says sudden death', () => {
+		const battle = start();
+		const [a, b] = battle.seats;
+		const { now } = reachSuddenDeath(battle);
+		pieces.removePiece(world(), kingOf(b), {
+			reason: pieces.REMOVAL_REASONS.CAPTURED, capturedBy: { playerId: a.seatId },
+		});
+		manager.tick({ now: now + 100 });   // the 5 s sweep, before any sea tick
+		expect(battle.status).toBe('finished');
+		expect(battle.winnerSeatId).toBe(a.seatId);
+		expect(battle.suddenDeath.outcome).toBe('first_capture');
+		expect(finishedEvent().payload).toMatchObject({ reason: 'sudden_death', results: { tiebreak: 'first_capture' } });
+	});
+
+	test('a battle ending another way mid sudden death closes it', () => {
+		const battle = start();
+		reachSuddenDeath(battle);
+		manager.leaveBattle({ playerId: 'guest1', battleId: battle.id });
+		manager.tick({ now: Date.now() });
+		expect(battle.status).toBe('finished');
+		expect(battle.suddenDeath.outcome).toBe('elimination');
+		expect(sea.publicSea(battle).suddenDeath.outcome).toBe('elimination');
+	});
+
+	test('taking a piece of a seat that has left does not decide it', () => {
+		const battle = start();
+		const [a, b] = battle.seats;
+		reachSuddenDeath(battle);
+		World.getPlayer(b.seatId).eliminated = true;   // forfeited, its army still standing
+		pieces.removePiece(world(), pieceOf(b, 'PAWN'), {
+			reason: pieces.REMOVAL_REASONS.CAPTURED, capturedBy: { playerId: a.seatId },
+		});
+		expect(battle.suddenDeath.winnerSeatId).toBeNull();
+	});
+
+	test('armies level: captures made in the battle decide, then moves; the card gets the scores', () => {
+		const battle = start();
+		const [a, b] = battle.seats;
+		const { now } = reachSuddenDeath(battle);
+		for (const p of world().chessPieces.slice()) {
+			if (p.type !== 'KING') pieces.removePiece(world(), p, { reason: pieces.REMOVAL_REASONS.FELL_TO_WATER, silent: true });
+		}
+		World.getPlayer(a.seatId).captureCount = 2;
+		World.getPlayer(b.seatId).captureCount = 3;
+		World.getPlayer(a.seatId).moveCount = 40;
+		manager.seaTick({ now: now + 60000 });
+		expect(battle.winnerSeatId).toBe(b.seatId);
+		const { results } = finishedEvent().payload;
+		expect(results.tiebreak).toBe('captures');
+		expect(results.suddenDeath).toMatchObject({
+			outcome: 'captures',
+			scores: { material: { [a.seatId]: 0, [b.seatId]: 0 }, captures: { [a.seatId]: 2, [b.seatId]: 3 } },
+		});
+	});
+
+	test('captures level too: moves decide', () => {
+		const battle = start();
+		const [a, b] = battle.seats;
+		const { now } = reachSuddenDeath(battle);
+		for (const p of world().chessPieces.slice()) {
+			if (p.type !== 'KING') pieces.removePiece(world(), p, { reason: pieces.REMOVAL_REASONS.FELL_TO_WATER, silent: true });
+		}
+		World.getPlayer(a.seatId).moveCount = 41;
+		World.getPlayer(b.seatId).moveCount = 40;
+		manager.seaTick({ now: now + 60000 });
+		expect(battle.winnerSeatId).toBe(a.seatId);
+		expect(finishedEvent().payload.results.tiebreak).toBe('moves');
+	});
+
+	test('after a restart the page still learns how sudden death ended', () => {
+		const battle = start();
+		const [a, b] = battle.seats;
+		reachSuddenDeath(battle);
+		pieces.removePiece(world(), pieceOf(b, 'PAWN'), {
+			reason: pieces.REMOVAL_REASONS.CAPTURED, capturedBy: { playerId: a.seatId },
+		});
+		manager.seaTick({ now: Date.now() });
+		expect(battle.status).toBe('finished');
+		// A new process: the in-memory outcomes are gone; the record is not.
+		const saved = JSON.parse(JSON.stringify(world().battles));
+		const fresh = buildManager();
+		world().battles = saved;
+		const res = fresh.resumeBattle({ battleId: battle.id, playerId: 'host1' });
+		expect(res).toMatchObject({
+			status: 'finished', reason: 'sudden_death',
+			results: { reason: 'sudden_death', tiebreak: 'first_capture', suddenDeath: { outcome: 'first_capture' } },
+		});
+	});
 });
 
 describe('bots in sudden death', () => {
@@ -310,5 +476,158 @@ describe('bots in sudden death', () => {
 		sea.pauseSea(battle, 60000);
 		const after = triageForSea(battle, [], quiet, { now: sink - 2000, moveIntervalMs: 3000 });
 		expect(after.escapes.length).toBe(0);
+	});
+});
+
+describe('bots take the winning capture in sudden death', () => {
+	let manager;
+	let aiActions;
+	let battle;
+	let bot;
+	let human;
+
+	beforeEach(() => {
+		World.resetWorld();
+		Sessions.clearAll();
+		jest.spyOn(Sessions, 'isOnline').mockImplementation(() => true);
+		jest.spyOn(Sessions, 'emitToPlayerSockets').mockImplementation(() => 1);
+		jest.spyOn(console, 'log').mockImplementation(() => {});
+		World.getWorld().players.host1 = { id: 'host1', name: 'Hosty' };
+		const boardManager = new BoardManager();
+		const islandManager = new IslandManager();
+		const chessManager = new ChessManager(boardManager, islandManager);
+		const tetrominoManager = new TetrominoManager(boardManager, islandManager);
+		const gameManager = { boardManager, chessManager, tetrominoManager, activityLog: null };
+		manager = createBattleManager({
+			gameManager,
+			aiRunner: { startAiPlayer: () => {}, stopAiPlayer: () => {} },
+			broadcaster: { broadcastGameUpdate: () => {} },
+			persistence: { markDirty: () => {} },
+			lifecycleService: { removePlayerCompletely: id => World.removePlayer(id) },
+			io: { to: () => ({ emit: () => {} }) },
+		});
+		aiActions = createAiActions({
+			io: { to: () => ({ emit: () => {} }) },
+			gameManager,
+			broadcaster: { broadcastGameUpdate: () => {} },
+			integrityService: { runIslandIntegrityPass: () => {} },
+			spectatorRegistry: null,
+			lineClearService: { runCascade: () => Promise.resolve() },
+		});
+		const created = manager.createBattle({ hostId: 'host1', hostName: 'Hosty', seatCount: 2 });
+		const pub = manager.startBattle({ battleId: created.battle.id, playerId: 'host1' }).battle;
+		battle = manager.getBattle(pub.id);
+		bot = battle.seats.find(st => st.isAi).seatId;
+		human = battle.seats.find(st => !st.isAi).seatId;
+	});
+
+	afterEach(() => jest.restoreAllMocks());
+
+	const world = () => World.getWorld();
+	const pieceOf = (owner, type) => world().chessPieces.find(p => p.player === owner && p.type === type);
+
+	/**
+	 * The bot's knight gets two captures in reach: a human pawn and the
+	 * human king, each on fresh ground just in front of the bot's pawns.
+	 */
+	function setUpCaptures() {
+		const knight = pieceOf(bot, 'KNIGHT');
+		const forward = Math.sign(battle.centre.z - knight.position.z);   // toward the centre
+		const squares = [-1, 1].map(dx => ({ x: knight.position.x + dx, z: knight.position.z + 2 * forward }));
+		for (const sq of squares) world().board.cells[`${sq.x},${sq.z}`] = [{ type: 'tetromino', player: bot }];
+		const pawn = pieceOf(human, 'PAWN');
+		const king = pieceOf(human, 'KING');
+		pieces.relocatePiece(world(), pawn, squares[0]);
+		pieces.relocatePiece(world(), king, squares[1]);
+		return { knight, pawn, king };
+	}
+
+	test('a real capture before a king attack (which only starts a check), whatever the dice say', () => {
+		const { pawn, king } = setUpCaptures();
+		suddenDeath.begin(battle, [bot, human], Date.now());
+		for (const roll of [0, 0.49, 0.99]) {
+			const spy = jest.spyOn(Math, 'random').mockReturnValue(roll);
+			const order = require('../../server/ai/actions').suddenDeathCaptureOrder;
+			const pieceAt = (x, z) => world().chessPieces.find(p => p.position.x === x && p.position.z === z);
+			const caps = [{ piece: pieceOf(bot, 'KNIGHT'), target: { ...king.position } }, { piece: pieceOf(bot, 'KNIGHT'), target: { ...pawn.position } }];
+			expect(order(world(), battle, caps, pieceAt).map(c => pieceAt(c.target.x, c.target.z).type)).toEqual(['PAWN']);
+			spy.mockRestore();
+		}
+		jest.spyOn(Math, 'random').mockReturnValue(0.99);
+		expect(aiActions.performStrategicChessMove(bot, null, null)).toBe(true);
+		expect(world().chessPieces.includes(pawn)).toBe(false);
+		expect(world().chessPieces.includes(king)).toBe(true);
+		expect(battle.suddenDeath.winnerSeatId).toBe(bot);
+		manager.seaTick({ now: Date.now() });
+		expect(battle).toMatchObject({ status: 'finished', winnerSeatId: bot });
+	});
+
+	test('outside sudden death the same dice may walk past the pawn (no special order)', () => {
+		setUpCaptures();
+		const pieceAt = (x, z) => world().chessPieces.find(p => p.position.x === x && p.position.z === z);
+		const order = require('../../server/ai/actions').suddenDeathCaptureOrder;
+		expect(order(world(), battle, [{ piece: pieceOf(bot, 'KNIGHT'), target: { x: 0, z: 0 } }], pieceAt)).toEqual([]);
+	});
+
+	test('hasSuddenDeathCapture: only while it runs, only for a capture that counts', () => {
+		setUpCaptures();
+		expect(aiActions.hasSuddenDeathCapture(bot)).toBe(false);
+		suddenDeath.begin(battle, [bot, human], Date.now());
+		expect(aiActions.hasSuddenDeathCapture(bot)).toBe(true);
+		battle.suddenDeath.seats = [bot, 'someone-else'];
+		expect(aiActions.hasSuddenDeathCapture(bot)).toBe(false);
+	});
+});
+
+describe('the AI runner in sudden death', () => {
+	function runnerWith(actions) {
+		return createAiRunner({
+			io: { to: () => ({ emit: () => {} }) },
+			gameManager: {},
+			broadcaster: { broadcastGameUpdate: () => {} },
+			integrityService: {},
+			aiActions: actions,
+			kingCaptureService: {},
+			kingDetonationService: {},
+			persistence: { markDirty: () => {} },
+		});
+	}
+
+	beforeEach(() => {
+		World.resetWorld();
+		jest.spyOn(console, 'log').mockImplementation(() => {});
+		const world = World.getWorld();
+		world.players['battle-x-s1'] = {
+			id: 'battle-x-s1', isComputer: true, battleId: 'x', difficulty: 'medium',
+			strategy: { defensiveness: 0, kingProtection: 1, aggressiveness: 0, buildSpeed: 1, explorationRate: 0 },
+		};
+		world.chessPieces = [{ id: 'k', player: 'battle-x-s1', type: 'KING', position: { x: 0, z: 0 } }];
+	});
+	afterEach(() => jest.restoreAllMocks());
+
+	test('with a winning capture on the board: chess first, no sail, no build', () => {
+		const actions = {
+			hasSuddenDeathCapture: jest.fn(() => true),
+			performStrategicChessMove: jest.fn(() => true),
+			maybeSail: jest.fn(() => 1),
+			performStrategicTetrominoPlacement: jest.fn(() => true),
+		};
+		runnerWith(actions).performComputerAction('battle-x-s1');
+		expect(actions.performStrategicChessMove).toHaveBeenCalledTimes(1);
+		expect(actions.maybeSail).not.toHaveBeenCalled();
+		expect(actions.performStrategicTetrominoPlacement).not.toHaveBeenCalled();
+	});
+
+	test('no such capture: the tick goes as before (sail, then build)', () => {
+		const actions = {
+			hasSuddenDeathCapture: jest.fn(() => false),
+			performStrategicChessMove: jest.fn(() => true),
+			maybeSail: jest.fn(() => 1),
+			performStrategicTetrominoPlacement: jest.fn(() => true),
+		};
+		runnerWith(actions).performComputerAction('battle-x-s1');
+		expect(actions.maybeSail).toHaveBeenCalled();
+		expect(actions.performStrategicTetrominoPlacement).toHaveBeenCalled();
+		expect(actions.performStrategicChessMove).not.toHaveBeenCalled();
 	});
 });

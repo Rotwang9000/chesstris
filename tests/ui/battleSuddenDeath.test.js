@@ -10,6 +10,7 @@ import {
 	suddenDeathHudText, suddenDeathRunning, noteSuddenDeathChange, flashSuddenDeath,
 	suddenDeathOutcomeLine, resetSuddenDeathView, SUDDEN_DEATH_LEVEL_TEXT, seaDrawTime,
 } from '../../public/js/battle/suddenDeathView.js';
+import { seaTimeAt, isCellInsideOwnArena, resetServerClock } from '../../public/js/battle/battleRules.js';
 import { seaHudText } from '../../public/js/battle/seaOverlay.js';
 import { describeOutcome } from '../../public/js/battle/battleResults.js';
 
@@ -32,7 +33,39 @@ function battleInSuddenDeath() {
 
 beforeEach(() => {
 	resetSuddenDeathView();
+	resetServerClock();
 	document.body.innerHTML = '';
+});
+
+test('narrow screens (landscape phones too): the short line, clock still on it', () => {
+	const { battle, at } = battleInSuddenDeath();
+	const sea = serverSea.publicSea(battle, at);
+	expect(suddenDeathHudText(sea, at + 18000, { compact: true })).toBe('⚔ Sudden death · 0:42');
+	const was = [window.innerWidth, window.innerHeight];
+	try {
+		window.innerWidth = 740; window.innerHeight = 360;
+		expect(seaHudText(sea, at + 18000)).toBe('⚔ Sudden death · 0:42');
+	} finally {
+		[window.innerWidth, window.innerHeight] = was;
+	}
+});
+
+test('the page reads the sea where it halted, as the server does', () => {
+	const { battle, at } = battleInSuddenDeath();
+	const sea = serverSea.publicSea(battle, at);
+	for (const t of [at, at + 30000, at + 60000, at + 61000]) {
+		expect(seaTimeAt(sea, t)).toBe(serverSea.seaClock(battle, t));
+	}
+	// A square that went under 20 s before the halt is still water on the page.
+	const gone = serverSea.cellsSunkBy({ ...battle, seaPlan: { ...battle.seaPlan, offsetMs: 0 }, suddenDeath: null }, at)
+		.find(c => c.t > at - 25000 && c.t < at - 15000);
+	const gameState = { activeBattle: { ...battle, id: battle.id, sea: { ...sea, clockOffset: 0 } } };
+	const nowSpy = jest.spyOn(Date, 'now').mockReturnValue(at + 30000);
+	try {
+		expect(isCellInsideOwnArena(gameState, gone.x, gone.z)).toBe(false);
+	} finally {
+		nowSpy.mockRestore();
+	}
 });
 
 test('the HUD counts sudden death down instead of the sea, until it ends', () => {
@@ -78,6 +111,23 @@ test('the start is flashed once; a level end says the sea rises again', () => {
 	expect(toast).toHaveBeenCalledTimes(1);
 });
 
+test('flashed once per battle: not again when a restart moves its clock, nor after a reload', () => {
+	const { battle, at } = battleInSuddenDeath();
+	const running = serverSea.publicSea(battle, at);
+	const flash = jest.fn();
+	expect(noteSuddenDeathChange('bS', null, running, { flash })).toBe('started');
+	const shifted = { ...running, suddenDeath: { ...running.suddenDeath, startedAt: at + 20000, endsAt: at + 80000 } };
+	expect(noteSuddenDeathChange('bS', running, shifted, { flash })).toBeNull();
+	// A reload (a new build after a restart): the module starts afresh,
+	// the tab's sessionStorage remembers.
+	jest.isolateModules(() => {
+		const fresh = require('../../public/js/battle/suddenDeathView.js');
+		expect(fresh.noteSuddenDeathChange('bS', null, shifted, { flash })).toBeNull();
+		expect(fresh.noteSuddenDeathChange('another', null, shifted, { flash })).toBe('started');
+	});
+	expect(flash).toHaveBeenCalledTimes(2);
+});
+
 test('the flash is a big centred alert that goes by itself', () => {
 	jest.useFakeTimers();
 	const el = flashSuddenDeath();
@@ -112,10 +162,34 @@ describe('results card', () => {
 	});
 
 	test('level, then drowned together: the draw says sudden death was level', () => {
-		const results = { reason: 'elimination', tiebreak: 'drowned_together', material: { a: 30, b: 30 }, standings };
+		const results = {
+			reason: 'elimination', tiebreak: 'drowned_together', standings,
+			suddenDeath: { outcome: 'level', scores: { material: { a: 30, b: 30 } } },
+		};
 		expect(describeOutcome({ battle: { mode: 'quick', winnerSeatId: null }, results, mySeatId: 'a' })).toMatchObject({
-			outcome: 'draw', title: 'Swept away', subtitle: 'Sudden death ended level, then the last kings went under together. It’s a draw.',
+			outcome: 'draw', title: 'Swept away', subtitle: 'Sudden death ended level — the sea took both kings together. It’s a draw.',
 		});
+		const three = { ...results, standings: [...standings, { seatId: 'c', name: 'Cy' }] };
+		expect(describeOutcome({ battle: { mode: 'quick' }, results: three, mySeatId: 'a' }).subtitle)
+			.toMatch(/^Sudden death ended level — the sea took the last kings together\./);
+		// A plain shared drowning (no sudden death) keeps its own words.
+		expect(describeOutcome({ battle: { mode: 'quick' }, results: { tiebreak: 'drowned_together', standings }, mySeatId: 'a' }).subtitle)
+			.toBe('The last kings went under together. It’s a draw.');
+	});
+
+	test('on time: the deciding scores, best first, and which score decided it', () => {
+		const scores = {
+			material: { a: 14, b: 11 }, captures: { a: 3, b: 5 }, moves: { a: 40, b: 38 },
+		};
+		const line = tiebreak => describeOutcome({
+			battle, results: { reason: 'sudden_death', tiebreak, standings, suddenDeath: { outcome: tiebreak, scores } }, mySeatId: 'a',
+		}).subtitle;
+		expect(line('material')).toBe('You won on material after sudden death (14–11).');
+		expect(line('captures')).toBe('You won sudden death on captures (5–3) — the armies were level.');
+		expect(line('moves')).toBe('You won sudden death on moves (40–38) — armies and captures were level.');
+		expect(describeOutcome({
+			battle, results: { reason: 'sudden_death', tiebreak: 'material', standings, suddenDeath: { outcome: 'material', scores } }, mySeatId: 'b',
+		}).subtitle).toBe('Ann won on material after sudden death (14–11). You placed 2nd.');
 	});
 
 	test('anything else keeps its own line', () => {

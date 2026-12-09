@@ -102,8 +102,10 @@ function formatMinSec(ms) {
 /** Label text for the sea at server time `now`, or '' when it's done. */
 export function seaHudText(sea, now) {
 	if (!sea) return '';
-	// Sudden death: the sea holds still; the clock is the decider's.
-	const sudden = suddenDeathHudText(sea, now);
+	// Sudden death: the sea holds still; the clock is the decider's (short
+	// on narrow screens, where the banner is capped: landscape phones too).
+	const compact = typeof window !== 'undefined' && (window.innerWidth < 900 || window.innerHeight <= 500);
+	const sudden = suddenDeathHudText(sea, now, { compact });
 	if (sudden) return sudden;
 	const plan = clientSeaPlan(sea);
 	if (plan && plan.kind === seaPlan.KINDS.TIDE) {
