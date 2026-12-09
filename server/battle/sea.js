@@ -260,16 +260,18 @@ function playRadiusAt(battle, now = Date.now()) {
 
 /**
  * Hold the sea still for `gapMs` (a server restart): later sink times
- * move by the gap, capped at 30 min, so the sea does not catch up all at
+ * move by the gap, capped at 30 min (or `maxMs`: after a thaw, the
+ * world clocks' own shift), so the sea does not catch up all at
  * once when the battle resumes. v2 plans only; a v1 spiral battle is
  * left alone. Holds (and their 300 s cap) are untouched. Bumps `seaRev`.
  *
  * @returns {number} The pause applied (ms).
  */
-function pauseSea(battle, gapMs) {
+function pauseSea(battle, gapMs, { maxMs = PAUSE_MAX_MS } = {}) {
 	const plan = planOf(battle);
 	if (!plan) return 0;
-	const gap = Math.min(PAUSE_MAX_MS, Math.max(0, Math.round(Number(gapMs) || 0)));
+	const cap = Number(maxMs) > 0 ? Number(maxMs) : PAUSE_MAX_MS;
+	const gap = Math.min(cap, Math.max(0, Math.round(Number(gapMs) || 0)));
 	if (!(gap > 0)) return 0;
 	plan.offsetMs = (Number(plan.offsetMs) || 0) + gap;
 	battle.seaRev = (Number(battle.seaRev) || 0) + 1;

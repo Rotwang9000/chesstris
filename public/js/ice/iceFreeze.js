@@ -44,8 +44,8 @@ export const REICE_MS = 600;
 export const COUNTDOWN_TICK_MS = 250;
 /** No `server_resume` this long after the hold should have ended: go on without it. */
 export const RESUME_SLACK_MS = 1500;
-/** The server's resume moment corrects a late count only if the clocks agree this well. */
-export const HOLD_CLOCK_AGREE_MS = 3000;
+/** Once the server has said when it resumes, the ice lifts by itself this long after the hold at the latest. */
+export const HOLD_FALLBACK_MARGIN_MS = 1000;
 
 const BLOCKED_KEY_EXCEPTIONS = new Set(['F5', 'F11', 'F12']);
 
@@ -109,6 +109,7 @@ export function createIceController(deps) {
 	let holdUntil = 0;          // local now() when the server's hold ends (0: none)
 	let holdTimer = null;
 	let countdownTimer = null;
+	let fallbackShortened = false;   // the fallback now counts from the hold, not the freeze
 	const thawListeners = new Set();
 
 	const clear = (t, kind = 'clearTimeout') => { if (t) timers[kind](t); return null; };
@@ -142,18 +143,20 @@ export function createIceController(deps) {
 	 * off from the server's). Frozen until its `server_resume`; if that
 	 * never comes, a little after the hold should have ended.
 	 */
-	function startHold(ms, serverResumeAt) {
+	function startHold(ms) {
 		const wait = Number(ms);
 		if (!Number.isFinite(wait) || wait <= 0) return false;
+		// (relative only: a page that heard it late counts a little late,
+		// but never ends the count before the server resumes)
 		holdUntil = now() + wait;
-		// A page busy when the word came (a heavy board to draw) hears it
-		// late, so its count runs late. If this page's clock agrees with
-		// the server's to within HOLD_CLOCK_AGREE_MS, the server's own
-		// moment corrects that; a clock far off is not trusted.
-		const at = Number(serverResumeAt);
-		if (Number.isFinite(at) && at > 0 && Math.abs(at - holdUntil) <= HOLD_CLOCK_AGREE_MS) {
-			holdUntil = Math.min(holdUntil, at);
-		}
+		// The server is back and has said when it resumes: the fallback
+		// (meant for a server that never comes back) counts from the hold
+		// now, not from the freeze — it must not lift the ice mid-hold,
+		// however long the restart or the hold took.
+		fallbackTimer = clear(fallbackTimer);
+		fallbackTimer = timers.setTimeout(fallback,
+			wait + RESUME_SLACK_MS + VERSION_WAIT_MS + STATE_WAIT_MS + HOLD_FALLBACK_MARGIN_MS);
+		fallbackShortened = true;
 		holdTimer = clear(holdTimer);
 		holdTimer = timers.setTimeout(() => {
 			holdTimer = null;
@@ -186,16 +189,36 @@ export function createIceController(deps) {
 		}
 	}
 
+	/** Back to waiting for a server to come back (the full fallback again). */
+	function rearmFallback() {
+		fallbackTimer = clear(fallbackTimer);
+		fallbackTimer = timers.setTimeout(fallback, FALLBACK_MS);
+		fallbackShortened = false;
+	}
+
 	function freeze(payload = {}) {
 		if (isOffline()) return false;
 		if (state === 'frozen') {
-			// The hold after a thaw (server_freeze to a page arriving
-			// then); a plain freeze (a restart during the hold) ends it.
-			if (Number(payload?.resumeInMs) > 0) startHold(payload.resumeInMs, payload.resumeAt);
-			else if (holdUntil) {
+			// The hold after a thaw (server_freeze to a page arriving then).
+			if (Number(payload?.resumeInMs) > 0) {
+				startHold(payload.resumeInMs);
+				return true;
+			}
+			// A plain freeze: the server this page got back to is going
+			// down again (a restart during the hold). Nothing it said
+			// counts any more: wait for the next one.
+			const wasBack = reconnected || holdUntil > 0 || fallbackShortened;
+			reconnected = false;
+			versionOk = false;
+			stateSeen = false;
+			serverShiftMs = null;
+			versionTimer = clear(versionTimer);
+			stateTimer = clear(stateTimer);
+			if (holdUntil) {
 				endHold();
 				try { overlay?.setCountdown?.(null); } catch (_e) { /* no document */ }
 			}
+			if (wasBack) rearmFallback();
 			return true;
 		}
 		if (state === 'thawing') finishThaw();
@@ -210,7 +233,7 @@ export function createIceController(deps) {
 		if (gameState) gameState.frozen = true;
 		// (the fallback and the held keys first: whatever else fails, the
 		// page never stays frozen, and nothing moves under the frost)
-		fallbackTimer = timers.setTimeout(fallback, FALLBACK_MS);
+		rearmFallback();
 		listenKeys(true);
 		try { overlay?.show(); } catch (_e) { /* no document */ }
 		iceTheScene();
@@ -218,7 +241,7 @@ export function createIceController(deps) {
 		try { network?.setUrgentReconnect?.(true); } catch (_e) { /* old manager */ }
 		console.log(`[Ice] the realm is frozen (${payload?.reason || 'restart'})`);
 		// A page arriving during the hold after a restart.
-		if (Number(payload?.resumeInMs) > 0) startHold(payload.resumeInMs, payload.resumeAt);
+		if (Number(payload?.resumeInMs) > 0) startHold(payload.resumeInMs);
 		return true;
 	}
 
@@ -231,11 +254,13 @@ export function createIceController(deps) {
 		stateSeen = false;
 		versionTimer = clear(versionTimer);
 		stateTimer = clear(stateTimer);
-		// (gone again mid-hold: the server says afresh when it is back)
+		// (gone again mid-hold: the server says afresh when it is back,
+		// and until then the fallback is for a server not coming back)
 		if (holdUntil) {
 			endHold();
 			try { overlay?.setCountdown?.(null); } catch (_e) { /* no document */ }
 		}
+		if (fallbackShortened) rearmFallback();
 		return true;
 	}
 
@@ -280,7 +305,7 @@ export function createIceController(deps) {
 		const gap = Number(payload?.gapMs);
 		if (Number.isFinite(gap) && gap >= 0) serverShiftMs = gap;
 		// (an older server says nothing of a hold: thaw as soon as synced)
-		if (Number(payload?.resumeInMs) > 0) startHold(payload.resumeInMs, payload.resumeAt);
+		if (Number(payload?.resumeInMs) > 0) startHold(payload.resumeInMs);
 		return true;
 	}
 
@@ -293,9 +318,14 @@ export function createIceController(deps) {
 		return true;
 	}
 
-	/** A board snapshot / update arrived. */
+	/**
+	 * A board snapshot / update arrived. Counts once the socket is back —
+	 * or during the hold, which only the restarted server announces: a
+	 * page that loaded (or reloaded into a new build) then never saw a
+	 * disconnect, but the board it got is the current one.
+	 */
 	function noteServerState() {
-		if (state !== 'frozen' || !reconnected) return;
+		if (state !== 'frozen' || (!reconnected && !holdUntil)) return;
 		stateSeen = true;
 		maybeThaw();
 	}
@@ -312,6 +342,7 @@ export function createIceController(deps) {
 		versionTimer = clear(versionTimer);
 		reiceTimer = clear(reiceTimer, 'clearInterval');
 		endHold();
+		fallbackShortened = false;
 		listenKeys(false);
 		try { network?.setUrgentReconnect?.(false); } catch (_e) { /* old manager */ }
 		lastFrozenForMs = Math.max(0, now() - frozenAt);

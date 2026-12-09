@@ -84,6 +84,20 @@ function enter({ reason = 'restart', now = Date.now(), expectedMs = EXPECTED_RES
 	return payload(now);
 }
 
+/** When the hold after a thaw ends (epoch ms), or 0 when not in one. */
+function holdResumeAt() {
+	return isHolding() ? state.resumeAt : 0;
+}
+
+/**
+ * "Now" for a play clock started during the hold: the moment play
+ * resumes (the world's clocks already stand there — the thaw moved them
+ * by the hold). Outside a hold, simply now.
+ */
+function playNow(now = Date.now()) {
+	return isHolding() ? Math.max(now, state.resumeAt) : now;
+}
+
 /**
  * The hold after a thaw is over: play resumes. Does nothing (false) if
  * the realm is not in a hold — a restart froze it again meanwhile.
@@ -160,6 +174,8 @@ module.exports = {
 	HOLD_ALLOWED_EVENTS,
 	isFrozen,
 	isHolding,
+	holdResumeAt,
+	playNow,
 	enter,
 	leaveHold,
 	payload,

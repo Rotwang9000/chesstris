@@ -95,7 +95,12 @@ function createFreezeShutdown(deps) {
 	}
 
 	async function run(signal) {
-		const frozenAt = now();
+		const t = now();
+		// Signalled during the hold after a thaw: the world's clocks
+		// already stand at the hold's end (the thaw moved them by it), so
+		// that is the moment they froze — the next boot must not move them
+		// by the rest of the hold a second time.
+		const frozenAt = Math.max(t, freeze.holdResumeAt());
 		log(`\n[Shutdown] Received ${signal}: freezing the realm…`);
 		const watchdog = setTimeout(() => {
 			log('[Shutdown] freeze took too long; exiting now.');
@@ -103,7 +108,7 @@ function createFreezeShutdown(deps) {
 		}, hardExitMs);
 		if (watchdog && typeof watchdog.unref === 'function') watchdog.unref();
 
-		const payload = freeze.enter({ reason: 'restart', now: frozenAt });
+		const payload = freeze.enter({ reason: 'restart', now: t });
 		stopTheClocks();
 
 		const lineClears = services.lineClearService;

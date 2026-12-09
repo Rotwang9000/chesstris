@@ -37,6 +37,7 @@ const { isBattleRegionCell } = require('./battle/geometry');
 const { createServices, startServiceTimers } = require('./services');
 const { createFreezeShutdown, thawAfterRestart, holdAfterThaw } = require('./world/serverFreeze');
 const { THAW_HOLD_MS } = require('./world/worldClock');
+const { SEA } = require('./battle/sea');
 
 const { createApp } = require('./app');
 
@@ -253,8 +254,11 @@ function bootstrap({ projectRoot = process.cwd() } = {}) {
 	// Re-arm AI seats and socket aliases for battles restored from the
 	// snapshot (must run after ensureRoster so roster trims can't touch
 	// battle bots — they filter on `battleId`).
-	// (the sea waits out the hold as well: it moves from `resumeAt`)
-	try { battleManager.init({ now: Math.max(Date.now(), resumeAt) }); }
+	// (the sea waits out the hold as well: it moves from `resumeAt`; after
+	// a thaw it waits no more and no less than the world's clocks moved,
+	// plus the last sea tick before the freeze)
+	const seaMaxPauseMs = thaw && thaw.thawed ? thaw.gapMs + 2 * SEA.TICK_MS : undefined;
+	try { battleManager.init({ now: Math.max(Date.now(), resumeAt), maxPauseMs: seaMaxPauseMs }); }
 	catch (err) { console.warn('[Startup] Battle restore failed:', err.message); }
 
 	// Viking longships disabled — advertising is on sponsored cells again.
