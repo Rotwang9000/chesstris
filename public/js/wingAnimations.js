@@ -19,7 +19,8 @@
  * instead of instantaneous.
  */
 
-import { getTHREE } from './gameContext.js';
+import { getTHREE, getGameState } from './gameContext.js';
+import { translatePosition } from './centreBoardMarker.js';
 import { setPieceMatrixStatic } from './pieceMatrixState.js';
 
 const HOVER_HEIGHT = 1.4;
@@ -186,6 +187,37 @@ function ensureFlapTicker() {
 	activeFlap = requestAnimationFrame(tick);
 }
 
+/** Scene-space XZ of the square a settle outcome names, or null. */
+function landingSpot(outcome) {
+	if (!outcome || !Number.isFinite(outcome.x) || !Number.isFinite(outcome.z)) return null;
+	const gameState = getGameState();
+	if (!gameState) return null;
+	try {
+		const spot = translatePosition({ x: outcome.x, z: outcome.z }, gameState, true);
+		return spot && Number.isFinite(spot.x) && Number.isFinite(spot.z) ? spot : null;
+	} catch (_e) {
+		return null;
+	}
+}
+
+/** Ease a mesh across the board (XZ only; Y belongs to `tween`). */
+function glideTo(mesh, spot, duration) {
+	if (!mesh || !spot) return;
+	const fromX = mesh.position.x;
+	const fromZ = mesh.position.z;
+	if (Math.abs(spot.x - fromX) < 1e-3 && Math.abs(spot.z - fromZ) < 1e-3) return;
+	const startTime = performance.now();
+	const step = () => {
+		if (!mesh.parent) return;
+		const t = Math.min(1, (performance.now() - startTime) / duration);
+		const eased = t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
+		mesh.position.x = fromX + (spot.x - fromX) * eased;
+		mesh.position.z = fromZ + (spot.z - fromZ) * eased;
+		if (t < 1) requestAnimationFrame(step);
+	};
+	requestAnimationFrame(step);
+}
+
 function tween(mesh, { fromY, toY, duration, onComplete }) {
 	const startTime = performance.now();
 	const step = () => {
@@ -271,6 +303,14 @@ export function settleAirbornePieces(outcomes) {
 		switch (outcome.outcome) {
 			case 'landed': {
 				entry.phase = 'landing';
+				// A piece left over water flutters back onto ground
+				// nearby (server: BoardManager._airborneHopSquare), or a
+				// sheltered one steps to its own ground. The game_update
+				// carrying its new square arrived while it was airborne,
+				// and the reconciler leaves airborne meshes' XZ alone, so
+				// glide it there ourselves — otherwise it set down over
+				// the water it took off from.
+				glideTo(mesh, landingSpot(outcome), LAND_DURATION_MS);
 				tween(mesh, {
 					fromY: mesh.position.y,
 					toY: finalY,
