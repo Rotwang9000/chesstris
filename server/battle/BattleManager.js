@@ -1034,11 +1034,15 @@ function createBattleManager({ gameManager, aiRunner, broadcaster, persistence, 
 			if (a.alive) return b.piecesLeft - a.piecesLeft;
 			return (b.outAt || 0) - (a.outAt || 0);
 		});
-		// Kings that went under at the same scheduled moment share a place
-		// ("=1st"); kings out at different times are ranked by time.
+		// Kings the sea took at the same scheduled moment share a place
+		// ("=1st"); everyone else is ranked by time. Only drownings tie:
+		// capture knockouts are stamped from the wall clock, so two in the
+		// same millisecond are a coincidence, not a shared fate.
+		const drowned = new Set(battle.seats.filter(seat => seat.drowned).map(seat => seat.seatId));
 		rows.forEach((row, i) => {
 			const prev = rows[i - 1];
 			const sameMoment = prev && !row.alive && !prev.alive && row.outAt && prev.outAt === row.outAt
+				&& drowned.has(row.seatId) && drowned.has(prev.seatId)
 				&& row.seatId !== battle.winnerSeatId && prev.seatId !== battle.winnerSeatId;
 			if (sameMoment) {
 				row.place = prev.place;
