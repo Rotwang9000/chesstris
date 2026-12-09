@@ -100,6 +100,24 @@ describe('client sea on a v2 battle', () => {
 		expect(seaBlocksAt(c, c.sea.startsAt - 1)).toEqual([]);
 	});
 
+	test('quick: every block glides to the cell beside it, never across the arena', () => {
+		for (const seatCount of [2, 4]) {
+			const c = clientBattle(serverBattle({ seatCount }));
+			let prev = null;
+			let worst = 0;
+			for (let t = c.sea.startsAt + 1; t < c.sea.endsAt; t += c.sea.stepMs) {
+				const blocks = seaBlocksAt(c, t);
+				for (const b of blocks) worst = Math.max(worst, Math.hypot(b.nextX - b.x, b.nextZ - b.z));
+				// Each block arrives where it was gliding to.
+				if (prev && prev.length === blocks.length) {
+					prev.forEach((p, m) => expect([blocks[m].x, blocks[m].z]).toEqual([p.nextX, p.nextZ]));
+				}
+				prev = blocks;
+			}
+			expect(worst).toBeLessThanOrEqual(1.5);
+		}
+	});
+
 	test('tide: no block, and the next flood is the outer band', () => {
 		const c = clientBattle(serverBattle({ mode: 'tide' }));
 		expect(seaKindOf(c.sea)).toBe('tide');

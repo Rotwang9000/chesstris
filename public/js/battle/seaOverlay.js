@@ -84,6 +84,7 @@ let tideSeen = { battleId: null, floods: null, held: null };
 let holdNote = { text: '', until: 0 };
 let wallHint = null;         // { group, key, material }
 let braces = null;           // { group, key }
+let frozenAt = null;         // { battleId, at }: the sea clock held while offline
 
 function formatClock(ms) {
 	const s = Math.max(0, Math.ceil(ms / 1000));
@@ -751,6 +752,25 @@ function cancelBoardRedraw() {
 }
 
 /**
+ * The server time the sea is drawn (and sunk) at. While the connection
+ * is down (`battle.seaHeld`, set by battleMode until the server has
+ * told us its sea again) the sea stands still at the moment the drop
+ * was noticed: a restarting server pauses its sea for the downtime, so
+ * running on here would sink ground (and pieces) the server still has.
+ * Exported for tests.
+ */
+export function seaClockNow(battle, nowArg) {
+	const live = serverNow(battle, nowArg);
+	const id = battle?.id ?? battle?.code ?? null;
+	if (!battle?.seaHeld) {
+		if (frozenAt && frozenAt.battleId === id) frozenAt = null;
+		return live;
+	}
+	if (!frozenAt || frozenAt.battleId !== id) frozenAt = { battleId: id, at: live };
+	return Math.min(live, frozenAt.at);
+}
+
+/**
  * Every server-stamped update: learn the server's clock from it, and
  * before it is drawn, keep the sea's cells sunk (the update redraws the
  * board, so ours can wait). Runs ahead of the game's own handler
@@ -768,7 +788,7 @@ export function onServerUpdate(event) {
 	if (!detail.board) return;
 	cancelBoardRedraw();
 	if (!battle?.sea || (battle.id ?? battle.code ?? null) !== sunkThrough.battleId) return;
-	const now = serverNow(battle);
+	const now = seaClockNow(battle);
 	const path = pathAt(battle, now);
 	if (!path) return;
 	const back = Math.ceil(RESINK_WINDOW_MS / path.stepMs);
@@ -792,7 +812,7 @@ function frame() {
 		stopSeaOverlay();
 		return;
 	}
-	const now = serverNow(battle);
+	const now = seaClockNow(battle);
 	const tide = seaKindOf(battle.sea) === 'tide';
 	const wall = performance.now();
 	// Each part on its own: one failing (rendering not ready yet) must
@@ -819,7 +839,9 @@ function frame() {
 			try { noteTide(battle, now, wall); } catch (_e) { /* rendering not ready yet */ }
 		}
 		try {
-			const text = seaHudText(battle.sea, now);
+			const shown = seaHudText(battle.sea, now);
+			// Offline: the sea waits (seaClockNow), and says so.
+			const text = shown && battle.seaHeld ? `${shown} · ❄ paused` : shown;
 			if (text) {
 				const hud = ensureHud();
 				setHudText(hud, text, wall);
@@ -859,6 +881,7 @@ export function stopSeaOverlay() {
 	sunkThrough = { battleId: null, index: -1 };
 	tideSeen = { battleId: null, floods: null, held: null };
 	holdNote = { text: '', until: 0 };
+	frozenAt = null;
 	if (group?.parent) group.parent.remove(group);
 	group = null;
 	removeHud();

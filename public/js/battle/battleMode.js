@@ -54,6 +54,17 @@ export function normaliseModeChoice(mode) {
 	return v === 'tide' || v === 'classic' ? 'tide' : 'quick';
 }
 
+/** Longest the sea stays held after a reconnect if the server never says. */
+const SEA_HOLD_AFTER_RECONNECT_MS = 8000;
+
+/** Let the sea run again (only once the connection is back). */
+function releaseSeaHold(battleId) {
+	const battle = gameStateRef?.activeBattle;
+	if (!battle || battle.id !== battleId || !battle.seaHeld) return;
+	if (getSocket()?.connected === false) return;
+	battle.seaHeld = false;
+}
+
 /** Is `incoming` (a battle's sea) at least as fresh as `current`? */
 export function seaIsFresh(incoming, current) {
 	if (!incoming) return false;
@@ -352,6 +363,13 @@ export async function resumeBattleAfterReconnect(battleId) {
 	// No answer (old server, another drop): the next reconnect asks again.
 	if (!res?.success) return null;
 	const watched = gameStateRef.activeBattle;
+	// Still on: the server tells us its sea again. A restart paused it
+	// (later times, higher rev) while nobody was connected to hear.
+	if ((res.status === 'active' || res.status === 'reclaimed')
+		&& res.battle?.sea && seaIsFresh(res.battle.sea, watched.sea)) {
+		watched.sea = withClockOffset(res.battle.sea);
+		startSeaOverlay();
+	}
 	switch (res.status) {
 		case 'reclaimed':
 			emitFocus(battleId);
@@ -1453,7 +1471,18 @@ export function initBattleMode(gameState) {
 		const battleId = gameStateRef?.activeBattle?.id;
 		if (!battleId) return;
 		emitFocus(battleId);
-		resumeBattleAfterReconnect(battleId).catch(() => { /* next reconnect retries */ });
+		// The sea stays held (seaClockNow) until the server has answered
+		// with its sea, or for SEA_HOLD_AFTER_RECONNECT_MS at most.
+		const release = () => releaseSeaHold(battleId);
+		setTimeout(release, SEA_HOLD_AFTER_RECONNECT_MS);
+		resumeBattleAfterReconnect(battleId).then(release, () => { /* next reconnect retries */ });
+	});
+
+	// Offline: the sea stands still on this page (a restarting server
+	// pauses its own) until the server has told us its sea again.
+	onNetworkEvent('disconnect', () => {
+		const battle = gameStateRef?.activeBattle;
+		if (battle?.sea) battle.seaHeld = true;
 	});
 
 	// World-wide announcements (battle winners etc.).

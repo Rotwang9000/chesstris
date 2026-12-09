@@ -367,8 +367,18 @@ export function seaBlocksAt(battle, now) {
 	const index = Math.floor(progress);
 	const here = slots[index];
 	const next = slots[Math.min(index + 1, slots.length - 1)];
-	return here.map((cell, front) => {
-		const to = next[Math.min(front, next.length - 1)];
+	// A front's last cell on a band sits beside the NEXT front's first
+	// cell one band in (its own starts a 1/K turn back), so at each band
+	// change every block hands over to the next front, as v1's single
+	// spiral ran on round: block m follows front (m + bands done) mod K,
+	// and never glides across the arena.
+	const K = here.length;
+	const turnsDone = K > 1 ? (plan.outerBand - here[0].band) % K : 0;
+	const bandChange = next[0].band !== here[0].band;
+	return here.map((_, block) => {
+		const front = (block + turnsDone) % K;
+		const cell = here[front];
+		const to = next.length === K ? next[(front + (bandChange ? 1 : 0)) % K] : next[0];
 		return {
 			index,
 			front,

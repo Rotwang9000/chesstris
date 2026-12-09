@@ -722,10 +722,18 @@ function createAiActions({
 		// The sea is closing on our king: walk it inward, to the ground the
 		// sea reaches last, before it is an emergency.
 		// (boxed in: first move a piece off a square it could step to)
+		// It looks ahead (30-90 s), so it never outranks taking a king, nor
+		// the captures of a tick that prefers capturing: those still go
+		// first and the pull waits for a tick without one.
 		const kingFirst = sea.kingPull.length > 0 ? sea.kingPull : sea.kingUnblock;
 		if (kingFirst.length > 0 && sea.escapes.length === 0) {
-			pool = kingFirst.concat(pool.filter(c => !kingFirst.includes(c)));
-			priorityCount = Math.min(2, kingFirst.length);
+			const takeFirst = preferCaptures ? captures : captures.filter(c => {
+				const victim = pieceAt(c.target.x, c.target.z);
+				return victim && String(victim.type).toUpperCase() === 'KING';
+			});
+			const head = takeFirst.concat(kingFirst.filter(c => !takeFirst.includes(c)));
+			pool = head.concat(pool.filter(c => !head.includes(c)));
+			priorityCount = takeFirst.length > 0 ? takeFirst.length : Math.min(2, kingFirst.length);
 		}
 
 		// Fleeing the sea beats everything: the most valuable endangered

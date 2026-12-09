@@ -257,6 +257,25 @@ describe('downtime pause', () => {
 		expect(manager.seaTick({ now: mid + 5000 + 1 })).toBe(false);
 	});
 
+	test('after a restart, a client focusing the battle is told its paused sea', () => {
+		const { registerBattleHandlers } = require('../../server/sockets/battle');
+		const battle = startTide();
+		manager.seaTick({ now: battle.startedAt + 200000 });
+		const restarted = buildManager();
+		restarted.init({ now: battle.startedAt + 260000 });
+		const handlers = new Map();
+		const sent = [];
+		const socket = { data: {}, on: (event, fn) => handlers.set(event, fn), emit: (event, payload) => sent.push({ event, payload }) };
+		registerBattleHandlers(socket, { playerId: 'host1', battleManager: restarted });
+		const replies = [];
+		handlers.get('battle_focus')({ battleId: battle.id }, r => replies.push(r));
+		expect(replies[0].success).toBe(true);
+		const told = sent.find(e => e.event === 'battle_sea');
+		expect(told.payload.battleId).toBe(battle.id);
+		expect(told.payload.sea.rev).toBe(battle.seaRev);
+		expect(told.payload.sea.rev).toBeGreaterThan(0);
+	});
+
 	test('legacy v1 spiral battles are never paused; short gaps are ignored', () => {
 		const battle = startTide();
 		battle.seaSunkUntil = battle.startedAt + 1000;
