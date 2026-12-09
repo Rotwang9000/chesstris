@@ -26,6 +26,7 @@ const worldShipPlanner = require('./worldShipPlanner');
 const { afterSail } = require('../world/sailEffects');
 const Sessions = require('../world/Sessions');
 const { hasSea, sinkAtMs, seaWarningMs, isTide, planOf, playRadiusAt } = require('../battle/sea');
+const suddenDeath = require('../battle/suddenDeath');
 const { radialBand } = require('../battle/geometry');
 const {
 	nearestEnemyFocus,
@@ -658,7 +659,10 @@ function createAiActions({
 				return lifeboats.get(key);
 			};
 		}
-		const sea = triageForSea(activeBattleForSeat(world, computerId), captures, quiet, seaOptions);
+		const seatBattle = activeBattleForSeat(world, computerId);
+		// (every capture, before the sea triage drops any: see sudden death below)
+		const allCaptures = captures;
+		const sea = triageForSea(seatBattle, captures, quiet, seaOptions);
 		({ captures, quiet } = sea);
 		if (viking) captures = orderShipCaptures(world, captures);
 		// World longships: raiders, passengers and harbour boarding.
@@ -745,6 +749,14 @@ function createAiActions({
 				(SEA_RESCUE_ORDER[String(c.piece.type).toUpperCase()] || 0) === topValue);
 			pool = urgent.concat(pool.filter(c => !urgent.includes(c)));
 			priorityCount = urgent.length;
+		}
+
+		// Sudden death (battle/suddenDeath.js): the first capture wins the
+		// battle, and the sea is halted — any capture beats everything,
+		// even one onto ground the sea will take later.
+		if (allCaptures.length > 0 && suddenDeath.isActive(seatBattle)) {
+			pool = allCaptures.concat(pool.filter(c => !allCaptures.includes(c)));
+			priorityCount = allCaptures.length;
 		}
 
 		const maxAttempts = Math.min(pool.length, 20);

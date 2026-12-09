@@ -17,6 +17,8 @@
  * what the buttons do.
  */
 
+import { suddenDeathOutcomeLine } from './suddenDeathView.js';
+
 /** Delay before the results card's first button takes keyboard focus. */
 const KEY_GRACE_MS = 1200;
 
@@ -117,7 +119,10 @@ export function describeOutcome({ battle, results, mySeatId, mode = 'finished' }
 			: `Your king fell${mine?.knockedOutBy ? ` by ${mine.knockedOutBy}` : ''}.`;
 		return { outcome: 'out', title: 'Knocked out', subtitle: `${how} ${placed}`.trim() };
 	}
+	const winnerRow = battle?.winnerSeatId ? standings.find(r => r.seatId === battle.winnerSeatId) : null;
 	if (battle?.winnerSeatId && battle.winnerSeatId === mySeatId) {
+		const sudden = suddenDeathOutcomeLine(results, winnerRow?.name, true);
+		if (sudden) return { outcome: 'victory', title: 'Victory!', subtitle: sudden };
 		return { outcome: 'victory', title: 'Victory!', subtitle: isSeaMode(battle.mode) ? 'Last king above water.' : 'Last king standing.' };
 	}
 	if (!battle?.winnerSeatId) {
@@ -130,11 +135,19 @@ export function describeOutcome({ battle, results, mySeatId, mode = 'finished' }
 			return { outcome: 'draw', title: 'Battle called off', subtitle: 'Every player left or lost their connection, so nobody takes the arena.' };
 		}
 		const sea = results?.reason === 'sea' || results?.tiebreak === 'drowned_together' || drowned || isSeaMode(battle?.mode);
+		// (sudden death ran out level — server results.material — and the sea took both)
+		if (sea && results?.material) {
+			return { outcome: 'draw', title: 'Swept away', subtitle: 'Sudden death ended level, then the last kings went under together. It’s a draw.' };
+		}
 		return sea
 			? { outcome: 'draw', title: 'Swept away', subtitle: 'The last kings went under together. It’s a draw.' }
 			: { outcome: 'draw', title: 'A draw', subtitle: 'The last kings fell together. Nobody takes the arena.' };
 	}
-	const winner = standings.find(r => r.seatId === battle.winnerSeatId);
+	const winner = winnerRow;
+	const sudden = suddenDeathOutcomeLine(results, winner?.name, false);
+	if (sudden) {
+		return { outcome: 'defeat', title: 'Defeated', subtitle: `${sudden} ${placed}`.trim() };
+	}
 	const how = drowned ? 'The sea took your king.' : '';
 	return {
 		outcome: 'defeat',

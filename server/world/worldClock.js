@@ -51,11 +51,13 @@
  *
  * Deliberately NOT moved:
  *
- *   battles[*].startedAt, seaSunkUntil and every sea field — the rising
+ *   battles[*].startedAt, seaSunkUntil, seaSeenAt and every sea field — the rising
  *     sea is paused by the battle sea itself on restore (the battle sea
  *     redesign: sea.pauseSea(battle, gap) / battle.seaPlan.offsetMs);
  *     moving startedAt here as well would pause it twice. `lastThaw()`
- *     below gives that code the gap.
+ *     below gives that code the gap. A running sudden death's clock
+ *     (battles[*].suddenDeath) waits with the sea, moved by the same
+ *     pause (battle/suddenDeath.js shiftClock).
  *   History: activityLog, kingPrison, lastAction, seats[*].outAt,
  *     stowedKingdom / dormantSince, createdAt / updatedAt of the world.
  *   In-memory clocks (ghost sweep, lone-king, home-zone idle maps):
@@ -77,7 +79,7 @@ const CHECK_FIELDS = Object.freeze(['deadlineAt', 'startedAt']);
 const PIECE_FIELDS = Object.freeze(['unsupportedSince', 'awaitingPromotionAt', 'lastRespawnAt', '_suicidalDetonateAt']);
 const BATTLE_FIELDS = Object.freeze(['createdAt', 'autoStartAt', 'finishedAt']);
 /** Sea timing: the battle sea pauses itself (see header). */
-const BATTLE_SEA_FIELDS_NOT_SHIFTED = Object.freeze(['startedAt', 'seaSunkUntil', 'seaPlan']);
+const BATTLE_SEA_FIELDS_NOT_SHIFTED = Object.freeze(['startedAt', 'seaSunkUntil', 'seaSeenAt', 'seaPlan', 'suddenDeath']);
 
 let _lastThaw = null;
 

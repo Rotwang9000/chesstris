@@ -370,6 +370,8 @@ describe('BattleManager — quick battles', () => {
 		expect(cells[east]).toBeDefined();
 	});
 
+	// (a sweep that jumps straight to the shared sink time never sees the
+	// sudden-death lead: battleSuddenDeath.test.js covers the live path)
 	test('kings that never moved drown in the same ms: a draw, drowned together, sharing 1st', () => {
 		const pub = startOneVsOne();
 		const battle = manager.getBattle(pub.id);

@@ -32,6 +32,7 @@
 
 const { BATTLE, radialBand, ringOuterRadius, playRadiusForSeats } = require('./geometry');
 const seaPlan = require('./seaPlan');
+const { publicSuddenDeath } = require('./suddenDeath');
 
 const BATTLE_MODES = Object.freeze({ QUICK: 'quick', TIDE: 'tide', CLASSIC: 'classic' });
 
@@ -299,6 +300,9 @@ function publicSea(battle, now = Date.now()) {
 			warningMs: plan.warningMs,
 			serverNow: now,
 		};
+		// Sudden death (suddenDeath.js): the sea halted for it.
+		const sd = publicSuddenDeath(battle);
+		if (sd) out.suddenDeath = sd;
 		if (plan.kind === seaPlan.KINDS.TIDE) {
 			const tide = battle.tide || newTideState();
 			out.flashMs = plan.flashMs;
