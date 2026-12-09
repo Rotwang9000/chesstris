@@ -17,6 +17,7 @@ const pieceLifecycle = require('./pieces');
 // under the 1500-line refactor threshold and to give the move-rules
 // surface a clear, testable boundary.
 const moveValidation = require('./chess/moveValidation.js');
+const { ARMIES, armyLayout } = require('../battle/army');
 
 class ChessManager {
 	constructor(boardManager, islandManager) {
@@ -46,208 +47,68 @@ class ChessManager {
 	 * @param {Object} game - The game object
 	 * @param {string} playerId - The player's ID
 	 * @param {Object} homeZone - The home zone coordinates
+	 * @param {Object} [layout] - battle army layout (server/battle/army.js);
+	 *   the full army when omitted (the world game always is)
 	 * @returns {Array} The initialized chess pieces
 	 */
-	initializeChessPieces(game, playerId, homeZone) {
+	initializeChessPieces(game, playerId, homeZone, layout = armyLayout(ARMIES.FULL)) {
 		const pieces = [];
 		const playerColor = game.players[playerId].color;
 		
 		log(`ChessManager: Initialising chess pieces for player ${playerId} with home zone orientation ${homeZone.orientation}`);
 		
-		// Determine layout based on orientation (not just dimensions)
-		// Horizontal layout for orientation 0 (facing up) and 2 (facing down)
-		// Vertical layout for orientation 1 (facing right) and 3 (facing left)
+		// Horizontal layout for orientation 0 (facing up) and 2 (facing down);
+		// vertical for 1 (facing right) and 3 (facing left). Column i of the
+		// layout runs along the zone's long side; the back row is the row
+		// furthest from the enemy:
+		//   0: pieces at z, pawns at z+1     2: pieces at z+1, pawns at z
+		//   1: pieces at x, pawns at x+1     3: pieces at x+1, pawns at x
 		const isHorizontal = homeZone.orientation === 0 || homeZone.orientation === 2;
+		const backFirst = homeZone.orientation === 0 || homeZone.orientation === 1;
+		const cellAt = (column, isBackRow) => {
+			const depth = isBackRow === backFirst ? 0 : 1;
+			return isHorizontal
+				? { x: homeZone.x + column, z: homeZone.z + depth }
+				: { x: homeZone.x + depth, z: homeZone.z + column };
+		};
+		const homeZoneObj = () => ({
+			type: 'home',
+			player: playerId,
+			color: playerColor,
+			orientation: homeZone.orientation
+		});
+		const place = (pieceType, { x, z }) => {
+			const piece = {
+				id: `${playerId}-${pieceType}-${Date.now()}-${pieces.length}`,
+				type: pieceType,
+				player: playerId,
+				position: { x, z },
+				color: playerColor,
+				hasMoved: false,
+				moveCount: 0,
+				forwardDistance: 0,
+				orientation: homeZone.orientation
+			};
+			pieces.push(piece);
+			const chessPieceObj = {
+				type: 'chess',
+				pieceType: pieceType.toLowerCase(),
+				player: playerId,
+				color: playerColor,
+				pieceId: piece.id,
+				orientation: homeZone.orientation
+			};
+			this.boardManager.setCell(game.board, x, z, [homeZoneObj(), chessPieceObj]);
+		};
 		
-		// Initialize pieces based on home zone orientation
-		if (isHorizontal) {
-			// Horizontal home zone for orientation 0 or 2
-			// Place pieces in traditional chess order: Rook, Knight, Bishop, Queen, King, Bishop, Knight, Rook
-			const pieceOrder = ['ROOK', 'KNIGHT', 'BISHOP', 'QUEEN', 'KING', 'BISHOP', 'KNIGHT', 'ROOK'];
-			
-			// For orientation 0 (facing up), pieces are at bottom and pawns above
-			// For orientation 2 (facing down), pieces are at top and pawns below
-			const isBottomOriented = homeZone.orientation === 0;
-			
-			// Place main row pieces
-			for (let i = 0; i < pieceOrder.length; i++) {
-				const x = homeZone.x + i;
-				const z = isBottomOriented ? homeZone.z : homeZone.z + 1;
-				const pieceType = pieceOrder[i];
-				
-				// Create the chess piece
-				const piece = {
-					id: `${playerId}-${pieceType}-${Date.now()}-${pieces.length}`,
-					type: pieceType,
-					player: playerId,
-					position: { x, z },
-					color: playerColor,
-					hasMoved: false,
-					moveCount: 0,
-					forwardDistance: 0,
-					orientation: homeZone.orientation
-				};
-				
-				pieces.push(piece);
-				
-				// Create chess cell object
-				const chessPieceObj = {
-					type: 'chess',
-					pieceType: pieceType.toLowerCase(),
-					player: playerId,
-					color: playerColor,
-					pieceId: piece.id,
-					orientation: homeZone.orientation
-				};
-				
-				// Create home zone marker
-				const homeZoneObj = {
-					type: 'home',
-					player: playerId,
-					color: playerColor,
-					orientation: homeZone.orientation
-				};
-				
-				// Add both objects to the cell
-				this.boardManager.setCell(game.board, x, z, [homeZoneObj, chessPieceObj]);
-			}
-			
-			// Place pawns in the other row
-			for (let i = 0; i < 8; i++) {
-				const x = homeZone.x + i;
-				const z = isBottomOriented ? homeZone.z + 1 : homeZone.z;
-				const pieceType = 'PAWN';
-				
-				// Create the pawn
-				const piece = {
-					id: `${playerId}-${pieceType}-${Date.now()}-${pieces.length}`,
-					type: pieceType,
-					player: playerId,
-					position: { x, z },
-					color: playerColor,
-					hasMoved: false,
-					moveCount: 0,
-					forwardDistance: 0,
-					orientation: homeZone.orientation
-				};
-				
-				pieces.push(piece);
-				
-				// Create chess cell object
-				const chessPieceObj = {
-					type: 'chess',
-					pieceType: pieceType.toLowerCase(),
-					player: playerId,
-					color: playerColor,
-					pieceId: piece.id,
-					orientation: homeZone.orientation
-				};
-				
-				// Create home zone marker
-				const homeZoneObj = {
-					type: 'home',
-					player: playerId,
-					color: playerColor,
-					orientation: homeZone.orientation
-				};
-				
-				// Add both objects to the cell
-				this.boardManager.setCell(game.board, x, z, [homeZoneObj, chessPieceObj]);
-			}
-		} else {
-			// Vertical home zone for orientation 1 or 3
-			// Place pieces in a vertical arrangement
-			const pieceOrder = ['ROOK', 'KNIGHT', 'BISHOP', 'QUEEN', 'KING', 'BISHOP', 'KNIGHT', 'ROOK'];
-			
-			// For orientation 1 (facing right), pieces are at left and pawns to the right
-			// For orientation 3 (facing left), pieces are at right and pawns to the left
-			const isLeftOriented = homeZone.orientation === 1;
-			
-			// Place main column pieces
-			for (let i = 0; i < pieceOrder.length; i++) {
-				const x = isLeftOriented ? homeZone.x : homeZone.x + 1;
-				const z = homeZone.z + i;
-				const pieceType = pieceOrder[i];
-				
-				// Create the chess piece
-				const piece = {
-					id: `${playerId}-${pieceType}-${Date.now()}-${pieces.length}`,
-					type: pieceType,
-					player: playerId,
-					position: { x, z },
-					color: playerColor,
-					hasMoved: false,
-					moveCount: 0,
-					forwardDistance: 0,
-					orientation: homeZone.orientation
-				};
-				
-				pieces.push(piece);
-				
-				// Create chess cell object
-				const chessPieceObj = {
-					type: 'chess',
-					pieceType: pieceType.toLowerCase(),
-					player: playerId,
-					color: playerColor,
-					pieceId: piece.id,
-					orientation: homeZone.orientation
-				};
-				
-				// Create home zone marker
-				const homeZoneObj = {
-					type: 'home',
-					player: playerId,
-					color: playerColor,
-					orientation: homeZone.orientation
-				};
-				
-				// Add both objects to the cell
-				this.boardManager.setCell(game.board, x, z, [homeZoneObj, chessPieceObj]);
-			}
-			
-			// Place pawns in the other column
-			for (let i = 0; i < 8; i++) {
-				const x = isLeftOriented ? homeZone.x + 1 : homeZone.x;
-				const z = homeZone.z + i;
-				const pieceType = 'PAWN';
-				
-				// Create the pawn
-				const piece = {
-					id: `${playerId}-${pieceType}-${Date.now()}-${pieces.length}`,
-					type: pieceType,
-					player: playerId,
-					position: { x, z },
-					color: playerColor,
-					hasMoved: false,
-					moveCount: 0,
-					forwardDistance: 0,
-					orientation: homeZone.orientation
-				};
-				
-				pieces.push(piece);
-				
-				// Create chess cell object
-				const chessPieceObj = {
-					type: 'chess',
-					pieceType: pieceType.toLowerCase(),
-					player: playerId,
-					color: playerColor,
-					pieceId: piece.id,
-					orientation: homeZone.orientation
-				};
-				
-				// Create home zone marker
-				const homeZoneObj = {
-					type: 'home',
-					player: playerId,
-					color: playerColor,
-					orientation: homeZone.orientation
-				};
-				
-				// Add both objects to the cell
-				this.boardManager.setCell(game.board, x, z, [homeZoneObj, chessPieceObj]);
-			}
+		// Back row: pieces in traditional chess order for the full army.
+		layout.backRow.forEach((pieceType, column) => place(pieceType, cellAt(column, true)));
+		// Front row: pawns where the layout has them; the rest is still home ground.
+		const pawnColumns = new Set(layout.pawnColumns);
+		for (let column = 0; column < layout.width; column++) {
+			const at = cellAt(column, false);
+			if (pawnColumns.has(column)) place('PAWN', at);
+			else this.boardManager.setCell(game.board, at.x, at.z, [homeZoneObj()]);
 		}
 		
 		return pieces;

@@ -192,9 +192,13 @@ function ringCells(centre, playRadius = BATTLE.PLAY_RADIUS) {
  *
  * @param {{x:number, z:number}} centre
  * @param {number} seatCount 2–4
+ * @param {Object} [options]
+ * @param {number} [options.longSide] the zone's long side (the army
+ *   layout's width, server/battle/army.js); the full 8 by default. A
+ *   narrower zone stays centred on its seat's axis, at the same depth.
  * @returns {Array<{x:number, z:number, width:number, height:number, orientation:number}>}
  */
-function seatHomeZones(centre, seatCount) {
+function seatHomeZones(centre, seatCount, { longSide = ZONE_LONG_SIDE } = {}) {
 	if (!Number.isInteger(seatCount) || seatCount < BATTLE.MIN_SEATS || seatCount > BATTLE.MAX_SEATS) {
 		throw new Error(`seatHomeZones: seatCount must be ${BATTLE.MIN_SEATS}-${BATTLE.MAX_SEATS}, got ${seatCount}`);
 	}
@@ -210,7 +214,10 @@ function seatHomeZones(centre, seatCount) {
 	const isFan = seatCount >= 3;
 	const frontOffset = isFan ? BATTLE.FAN_FRONT_OFFSET : BATTLE.FRONT_ROW_GAP / 2;
 	const tangent = isFan ? BATTLE.FAN_TANGENT_SHIFT : 0;
-	const half = ZONE_LONG_SIDE / 2;
+	const long = Number.isInteger(longSide) && longSide > 0 ? longSide : ZONE_LONG_SIDE;
+	// Cells [centre - half, centre - half + long): odd widths sit exactly
+	// on the axis, the even 8 one cell to the low side as it always has.
+	const half = Math.floor(long / 2);
 
 	// Seat order: north, south, west, east. North/south first so a
 	// 2-seat battle is a pure face-off. Tangent shifts follow each
@@ -221,14 +228,14 @@ function seatHomeZones(centre, seatCount) {
 		{ // North seat (−z side), advancing +z towards centre.
 			x: centre.x - half + tangent,
 			z: centre.z - frontOffset - 1,
-			width: ZONE_LONG_SIDE,
+			width: long,
 			height: ZONE_SHORT_SIDE,
 			orientation: 0,
 		},
 		{ // South seat (+z side), advancing −z towards centre.
 			x: centre.x - half - tangent,
 			z: centre.z + frontOffset,
-			width: ZONE_LONG_SIDE,
+			width: long,
 			height: ZONE_SHORT_SIDE,
 			orientation: 2,
 		},
@@ -236,14 +243,14 @@ function seatHomeZones(centre, seatCount) {
 			x: centre.x - frontOffset - 1,
 			z: centre.z - half - tangent,
 			width: ZONE_SHORT_SIDE,
-			height: ZONE_LONG_SIDE,
+			height: long,
 			orientation: 1,
 		},
 		{ // East seat (+x side), advancing −x towards centre.
 			x: centre.x + frontOffset,
 			z: centre.z - half + tangent,
 			width: ZONE_SHORT_SIDE,
-			height: ZONE_LONG_SIDE,
+			height: long,
 			orientation: 3,
 		},
 	];
