@@ -371,6 +371,9 @@ function createCheckService({
 				pieces.removePiece(world, kingPiece, {
 					reason: pieces.REMOVAL_REASONS.CAPTURED,
 					silent: true,
+					// The attacker took it: counted as their capture (battle
+					// sudden death: a check run out is a first capture).
+					capturedBy: { playerId: snapshot.attackerId, pieceId: snapshot.attackerPieceId || null },
 				});
 			}
 		} catch (removeErr) {

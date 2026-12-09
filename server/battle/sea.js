@@ -32,6 +32,7 @@
 
 const { BATTLE, radialBand, ringOuterRadius, playRadiusForSeats } = require('./geometry');
 const seaPlan = require('./seaPlan');
+const { publicSuddenDeath, isActive: suddenDeathActive } = require('./suddenDeath');
 
 const BATTLE_MODES = Object.freeze({ QUICK: 'quick', TIDE: 'tide', CLASSIC: 'classic' });
 
@@ -194,9 +195,21 @@ function sinkAtMs(battle, x, z) {
 	return seaStartMs(battle) + (i === undefined ? 0 : i * SEA.CELL_MS);
 }
 
+/**
+ * The sea's own clock at wall time `now`. Sudden death halts the sea by
+ * moving every sink time on by its length up front (pauseSea), cells
+ * already gone included: read at `now`, the last minute's drowned ground
+ * would count as land again. While it runs, the sea stands where it
+ * halted — which, on the shifted schedule, is its end (`endsAt`).
+ */
+function seaClock(battle, now = Date.now()) {
+	const sd = battle && battle.suddenDeath;
+	return suddenDeathActive(battle) && Number.isFinite(sd.endsAt) && now < sd.endsAt ? sd.endsAt : now;
+}
+
 /** Has the cell at (x, z) already gone under? */
 function isSunk(battle, x, z, now = Date.now()) {
-	return sinkAtMs(battle, x, z) <= now;
+	return sinkAtMs(battle, x, z) <= seaClock(battle, now);
 }
 
 /** Every arena coordinate whose sink time is in (since, until], in order. */
@@ -255,7 +268,7 @@ function seaWarningMs(battle) {
 function playRadiusAt(battle, now = Date.now()) {
 	const full = fullRadius(battle);
 	if (!isTide(battle)) return full;
-	return seaPlan.tidePlayRadiusAt(planOf(battle), holdsOf(battle), now, full);
+	return seaPlan.tidePlayRadiusAt(planOf(battle), holdsOf(battle), seaClock(battle, now), full);
 }
 
 /**
@@ -301,6 +314,9 @@ function publicSea(battle, now = Date.now()) {
 			warningMs: plan.warningMs,
 			serverNow: now,
 		};
+		// Sudden death (suddenDeath.js): the sea halted for it.
+		const sd = publicSuddenDeath(battle);
+		if (sd) out.suddenDeath = sd;
 		if (plan.kind === seaPlan.KINDS.TIDE) {
 			const tide = battle.tide || newTideState();
 			out.flashMs = plan.flashMs;
@@ -328,6 +344,7 @@ module.exports = {
 	PAUSE_MAX_MS,
 	currentTimeScale,
 	normaliseBattleMode,
+	seaClock,
 	planOf,
 	planForBattle,
 	newTideState,

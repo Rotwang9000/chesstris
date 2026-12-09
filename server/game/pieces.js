@@ -70,6 +70,16 @@ const REMOVAL_REASONS = Object.freeze({
 
 const KING_TYPE = 'KING';
 
+/**
+ * One listener told of every capture as it is recorded (battle sudden
+ * death: the first capture wins, so it must hear them in order, not poll
+ * the tallies). `fn(world, { captorId, victim })`; a throw is ignored.
+ */
+let captureHook = null;
+function setCaptureHook(fn) {
+	captureHook = typeof fn === 'function' ? fn : null;
+}
+
 function isKing(piece) {
 	return piece && String(piece.type || '').toUpperCase() === KING_TYPE;
 }
@@ -188,6 +198,12 @@ function removePiece(world, pieceOrId, ctx = {}) {
 	// that spends a life was still taken.
 	if (reason === REMOVAL_REASONS.CAPTURED && ctx.capturedBy?.playerId != null) {
 		captureShield.noteCapture(world, ctx.capturedBy.playerId, piece.player);
+		// (before the king-life hook too: a king that spends a life was
+		// still taken)
+		if (captureHook) {
+			try { captureHook(world, { captorId: ctx.capturedBy.playerId, victim: piece }); }
+			catch (err) { console.warn('[pieces] capture hook failed:', err.message); }
+		}
 	}
 
 	// Give kings a chance to spend a life instead of dying.  The hook
@@ -638,4 +654,5 @@ module.exports = {
 	relocatePiece,
 	stripChessMarker,
 	findEmptyPawnSlot,
+	setCaptureHook,
 };

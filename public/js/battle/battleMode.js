@@ -14,7 +14,7 @@
  * which seat this socket's gameplay events act as (null = the world).
  */
 
-import { getSocket, getPlayerId, getGameId, on as onNetworkEvent, ensureConnected } from '../utils/networkManager.js';
+import { getSocket, getPlayerId, getGameId, on as onNetworkEvent, ensureConnected, requestFullState } from '../utils/networkManager.js';
 import { showToastMessage } from '../showToastMessage.js';
 import { isPortal } from '../portal.js';
 import { playSound } from '../audio/soundManager.js';
@@ -31,6 +31,7 @@ import { isTouchPrimary } from '../utils/inputMode.js';
 import { paintingEvent, startPaintings } from '../paintings/index.js';
 import { setSeatHold } from './seatHold.js';
 import { dropPieceInHand } from './pieceInHand.js';
+import { noteSuddenDeathChange } from './suddenDeathView.js';
 
 const DIALOG_ID = 'tetches-battle-dialog';
 const CAMERA_FLY_DELAY_MS = 1200;  // let the battle board arrive first
@@ -252,6 +253,7 @@ function adoptSeat(battle, { announce = true } = {}) {
 		// its sea (a restart pause or a held tide moves the sea's times).
 		gameStateRef.activeBattle.edition = adoptedEdition(battle, gameStateRef.activeBattle.edition);
 		if (battle.sea && seaIsFresh(battle.sea, gameStateRef.activeBattle.sea)) {
+			noteSuddenDeathChange(battle.id, gameStateRef.activeBattle.sea, battle.sea, { toast: showToastMessage });
 			gameStateRef.activeBattle.sea = withClockOffset(battle.sea);
 			startSeaOverlay();
 		}
@@ -295,6 +297,8 @@ function adoptSeat(battle, { announce = true } = {}) {
 	syncBattleUrl(battle.code);
 	if (battle.sea) startSeaOverlay();
 	else stopSeaOverlay();
+	// (a page arriving mid sudden death: say so)
+	noteSuddenDeathChange(battle.id, null, battle.sea, { toast: showToastMessage });
 	// A Viking battle paints its great moments, even for a player who
 	// joined it by code from the standard game (paintings/index.js).
 	if (vikingActive(gameStateRef)) startPaintings();
@@ -388,6 +392,7 @@ export async function resumeBattleAfterReconnect(battleId) {
 	// (later times, higher rev) while nobody was connected to hear.
 	if ((res.status === 'active' || res.status === 'reclaimed')
 		&& res.battle?.sea && seaIsFresh(res.battle.sea, watched.sea)) {
+		noteSuddenDeathChange(battleId, watched.sea, res.battle.sea, { toast: showToastMessage });
 		watched.sea = withClockOffset(res.battle.sea);
 		startSeaOverlay();
 	}
@@ -1430,6 +1435,12 @@ export function initBattleMode(gameState) {
 		const current = gameStateRef?.activeBattle;
 		if (!current || !data?.sea || current.id !== data.battleId) return;
 		if (!seaIsFresh(data.sea, current.sea)) return;
+		const sudden = noteSuddenDeathChange(current.id, current.sea, data.sea, { toast: showToastMessage });
+		// The sea halted a moment before this page heard: whatever it sank
+		// here meanwhile is still there on the server.
+		if (sudden === 'started') {
+			try { requestFullState(); } catch (_e) { /* the next update carries on */ }
+		}
 		current.sea = withClockOffset(data.sea);
 		startSeaOverlay();
 	});

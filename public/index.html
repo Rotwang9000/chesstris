@@ -1799,6 +1799,14 @@
 			background: #000 !important;
 			color: var(--tx-sea) !important;
 		}
+		/* Sudden death (js/battle/suddenDeathView.js): the sea holds, the HUD counts down in red. */
+		html #tetches-sea-hud[data-sudden="true"] {
+			border-color: rgba(255, 96, 72, 0.95) !important;
+			background: linear-gradient(180deg, rgba(110, 16, 12, 0.92), rgba(62, 8, 6, 0.95)) !important;
+			color: #ffe6de !important;
+			font-weight: 700;
+			box-shadow: 0 0 18px rgba(255, 60, 40, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.14) !important;
+		}
 
 		/* ── Players panel (unifiedPlayerBar.js) and activity log ── */
 		#unified-player-bar {

@@ -161,6 +161,7 @@ function createKingCaptureService({ io, gameManager, broadcaster, activityLog = 
 			pieces.removePiece(world, king, {
 				reason: pieces.REMOVAL_REASONS.CAPTURED,
 				silent: true,
+				capturedBy: { playerId: captorId },
 			});
 		}
 
