@@ -40,11 +40,15 @@ import {
 	clientSeaPlan, seaHolds, seaKindOf, tideNextFlood, tideFloodsDone, tideWallBandFor, bandOffsets, seaPlan,
 } from './battleRules.js';
 import { SEA_SURFACE_Y } from '../seaLevel.js';
+import { suddenDeathHudText, suddenDeathRunning, seaDrawTime } from './suddenDeathView.js';
 
 const HUD_ID = 'tetches-sea-hud';
 const SLOW_FRAME_MS = 120;   // HUD, warnings and edge; the block moves every frame
 const TILE_Y = 0.5;          // just above a cell's top face (cells are 0.94 high, centred on 0)
 const TILE_COLOUR = 0x2f9bff;
+/** Sudden death: the ground the sea takes next, marked steadily (no
+ * countdown flash — the sea holds still; under the 0.2 warning floor). */
+export const HELD_TILE_OPACITY = 0.16;
 const EDGE_Y = SEA_SURFACE_Y + 0.1;
 const EDGE_WIDTH = 0.14;
 const EDGE_COLOUR = 0xe8f6ff;
@@ -101,6 +105,11 @@ function formatMinSec(ms) {
 /** Label text for the sea at server time `now`, or '' when it's done. */
 export function seaHudText(sea, now) {
 	if (!sea) return '';
+	// Sudden death: the sea holds still; the clock is the decider's (short
+	// on narrow screens, where the banner is capped: landscape phones too).
+	const compact = typeof window !== 'undefined' && (window.innerWidth < 900 || window.innerHeight <= 500);
+	const sudden = suddenDeathHudText(sea, now, { compact });
+	if (sudden) return sudden;
 	const plan = clientSeaPlan(sea);
 	if (plan && plan.kind === seaPlan.KINDS.TIDE) {
 		const holds = seaHolds(sea);
@@ -222,7 +231,11 @@ function hasGround(gameState, x, z) {
  * the whole band shimmers through its warning window and flashes in
  * the last `flashMs`.
  */
-function drawTiles(battle, now) {
+/**
+ * @param {boolean} [held] a sudden death holds the sea: the ground it
+ *   takes next is marked steadily, not flashed as about to go.
+ */
+function drawTiles(battle, now, held = false) {
 	const THREE = getTHREE();
 	const scene = getScene();
 	const gameState = getGameState();
@@ -251,6 +264,10 @@ function drawTiles(battle, now) {
 			mesh.renderOrder = 900;
 			group.add(mesh);
 			tiles.set(key, mesh);
+		}
+		if (held) {
+			mesh.material.opacity = HELD_TILE_OPACITY;
+			continue;
 		}
 		if (tide) {
 			// A slow shimmer travelling round the band, then a flash.
@@ -788,7 +805,9 @@ export function onServerUpdate(event) {
 	if (!detail.board) return;
 	cancelBoardRedraw();
 	if (!battle?.sea || (battle.id ?? battle.code ?? null) !== sunkThrough.battleId) return;
-	const now = seaClockNow(battle);
+	// (the drawn sea time, as the frame loop: held at the halt in a
+	// sudden death, so the rescan window lines up with what has sunk)
+	const now = seaDrawTime(battle.sea, seaClockNow(battle));
 	const path = pathAt(battle, now);
 	if (!path) return;
 	const back = Math.ceil(RESINK_WINDOW_MS / path.stepMs);
@@ -820,12 +839,14 @@ function frame() {
 		return;
 	}
 	const now = seaClockNow(battle);
+	// (sudden death: the sea drawn where it halted; the HUD counts on)
+	const seaNow = seaDrawTime(battle.sea, now);
 	const tide = seaKindOf(battle.sea) === 'tide';
 	const wall = performance.now();
 	// Each part on its own: one failing (rendering not ready yet) must
 	// not freeze the others.
 	try {
-		drawBlocks(battle, now);
+		drawBlocks(battle, seaNow);
 		animateSplashes();
 	} catch (_e) { /* rendering not ready yet */ }
 	// The ground the blocks have reached goes now (after drawBlocks, which
@@ -833,7 +854,7 @@ function frame() {
 	if (!tide) {
 		try {
 			const piecesGone = [];
-			const cellsGone = sinkReachedCells(gameState.board, battle, now, {
+			const cellsGone = sinkReachedCells(gameState.board, battle, seaNow, {
 				pieces: Array.isArray(gameState.chessPieces) ? gameState.chessPieces : null,
 				piecesGone,
 			});
@@ -843,7 +864,7 @@ function frame() {
 	if (wall - lastSlowFrame >= SLOW_FRAME_MS) {
 		lastSlowFrame = wall;
 		if (tide) {
-			try { noteTide(battle, now, wall); } catch (_e) { /* rendering not ready yet */ }
+			try { noteTide(battle, seaNow, wall); } catch (_e) { /* rendering not ready yet */ }
 		}
 		try {
 			const shown = seaHudText(battle.sea, now);
@@ -852,14 +873,17 @@ function frame() {
 			if (text) {
 				const hud = ensureHud();
 				setHudText(hud, text, wall);
+				// (red while sudden death runs: index.html #tetches-sea-hud[data-sudden])
+				const sudden = String(suddenDeathRunning(battle.sea, now));
+				if (hud.dataset.sudden !== sudden) hud.dataset.sudden = sudden;
 				if (battle.edition === 'viking') keepClearOfActionStack(hud);
 			} else removeHud();
 		} catch (_e) { /* no document yet */ }
-		try { drawTiles(battle, now); } catch (_e) { /* rendering not ready yet */ }
-		try { drawEdge(battle, now); } catch (_e) { /* rendering not ready yet */ }
+		try { drawTiles(battle, seaNow, suddenDeathRunning(battle.sea, now)); } catch (_e) { /* rendering not ready yet */ }
+		try { drawEdge(battle, seaNow); } catch (_e) { /* rendering not ready yet */ }
 		if (tide) {
-			try { drawWallHint(battle, now); } catch (_e) { /* rendering not ready yet */ }
-			try { drawBraces(battle, now); } catch (_e) { /* rendering not ready yet */ }
+			try { drawWallHint(battle, seaNow); } catch (_e) { /* rendering not ready yet */ }
+			try { drawBraces(battle, seaNow); } catch (_e) { /* rendering not ready yet */ }
 		}
 	}
 	rafId = requestAnimationFrame(frame);

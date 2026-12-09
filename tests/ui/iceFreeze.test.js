@@ -10,19 +10,22 @@
 import * as THREE from 'three';
 import {
 	createIceController, FALLBACK_MS, VERSION_WAIT_MS, STATE_WAIT_MS, THAW_MS, QUIET_AFTER_THAW_MS, REICE_MS,
+	RESUME_SLACK_MS,
 } from '../../public/js/ice/iceFreeze.js';
 import { createIceScene } from '../../public/js/ice/iceScene.js';
-import { createIceOverlay, ICE_BANNER_TEXT } from '../../public/js/ice/iceOverlay.js';
+import { createIceOverlay, ICE_BANNER_TEXT, iceCountdownText, iceBannerTop } from '../../public/js/ice/iceOverlay.js';
 import { onIceThaw, emitIceThaw } from '../../public/js/ice/iceEvents.js';
 import { reloadForNewBuild } from '../../public/js/ice/index.js';
-import { CONNECTION_LOST_TEXT, RECONNECTED_TEXT } from '../../public/js/utils/reconnectRecovery.js';
+import {
+	CONNECTION_LOST_TEXT, RECONNECTED_TEXT, createDeferredBackToast, BACK_TOAST_WAIT_MS,
+} from '../../public/js/utils/reconnectRecovery.js';
 import { showToastMessage, setToastFilter } from '../../public/js/showToastMessage.js';
 import NetworkManager, { URGENT_RECONNECT_MS } from '../../public/js/utils/NetworkManagerClass.js';
 import { startShelterClock, holdShelterClock, tickShelterClock, endShelterClock } from '../../public/js/shelterNotice.js';
 
 function rig(overrides = {}) {
 	const gameState = { currentTetromino: { lastFallTime: 1 } };
-	const overlay = { show: jest.fn(), melt: jest.fn(), remove: jest.fn() };
+	const overlay = { show: jest.fn(), melt: jest.fn(), remove: jest.fn(), setCountdown: jest.fn() };
 	const iceScene = { freeze: jest.fn(), setAmount: jest.fn(), restore: jest.fn() };
 	const network = { connected: true, isConnected() { return this.connected; }, setUrgentReconnect: jest.fn() };
 	const toast = jest.fn();
@@ -212,6 +215,128 @@ describe('thaw', () => {
 		const r = rig();
 		expect(r.ctl.noteServerVersion('v2', 'v1')).toBe(false);
 		expect(r.reloadForNewBuild).not.toHaveBeenCalled();
+	});
+});
+
+// The user (2026-12-09): "have it lasting a bit longer so we know
+// everything has caught up and people can react to it.. maybe 5s?" The
+// server holds play a few seconds after it is back and says how long.
+describe('the hold after the restart (a countdown, then the thaw)', () => {
+	/** Back on the same build, synced, and told of a `ms` hold. */
+	function backInHold(r, ms = 5000) {
+		restart(r);
+		r.ctl.noteServerThaw({ gapMs: 12000, resumeInMs: ms });
+		r.ctl.noteServerVersion('v1', 'v1');
+		r.ctl.noteServerState();
+	}
+
+	test('synced, but frozen until server_resume, counting down', () => {
+		const r = rig();
+		const thawed = jest.fn();
+		r.ctl.onThaw(thawed);
+		backInHold(r);
+		expect(r.ctl.state()).toBe('frozen');
+		expect(r.ctl.isHolding()).toBe(true);
+		expect(r.overlay.setCountdown).toHaveBeenLastCalledWith(5);
+		jest.advanceTimersByTime(1000);
+		expect(r.overlay.setCountdown).toHaveBeenLastCalledWith(4);
+		jest.advanceTimersByTime(2100);
+		expect(r.overlay.setCountdown).toHaveBeenLastCalledWith(2);
+		jest.advanceTimersByTime(1900);
+		expect(r.overlay.setCountdown).toHaveBeenLastCalledWith(0);
+		expect(r.ctl.state()).toBe('frozen');            // the server has not said yet
+		expect(r.ctl.noteServerResume()).toBe(true);
+		expect(r.ctl.state()).toBe('thawing');
+		expect(r.gameState.frozen).toBe(false);
+		// Held clocks move by the server's whole shift (downtime + hold).
+		expect(thawed.mock.calls[0][1].clockShiftMs).toBe(12000);
+		jest.advanceTimersByTime(THAW_MS);
+		expect(r.ctl.state()).toBe('live');
+	});
+
+	test('keys stay held through the hold', () => {
+		const r = rig();
+		backInHold(r);
+		const e = new KeyboardEvent('keydown', { key: 'ArrowLeft', cancelable: true });
+		r.keyTarget.dispatchEvent(e);
+		expect(e.defaultPrevented).toBe(true);
+	});
+
+	test('the resume lost on the way: thaws a little after the hold should have ended', () => {
+		const r = rig();
+		backInHold(r, 5000);
+		jest.advanceTimersByTime(5000 + RESUME_SLACK_MS - 1);
+		expect(r.ctl.state()).toBe('frozen');
+		jest.advanceTimersByTime(1);
+		expect(r.ctl.state()).toBe('thawing');
+	});
+
+	test('a page that loads during the hold (server_freeze with the time left) thaws on the resume', () => {
+		const r = rig();
+		r.ctl.freeze({ reason: 'thawing', resumeInMs: 3000 });
+		r.ctl.noteServerThaw({ gapMs: 9000, resumeInMs: 3000 });
+		expect(r.overlay.setCountdown).toHaveBeenLastCalledWith(3);
+		// (it never saw a disconnect: the resume itself says it is back)
+		r.ctl.noteServerVersion('v1', 'v1');
+		r.ctl.noteServerResume();
+		expect(r.ctl.state()).toBe('frozen');            // waiting for its board…
+		r.ctl.noteServerState();
+		expect(r.ctl.state()).toBe('thawing');
+	});
+
+	test('…and if the resume never reaches it, the slack timer thaws it while connected', () => {
+		const r = rig();
+		r.ctl.freeze({ reason: 'thawing', resumeInMs: 2000 });
+		jest.advanceTimersByTime(2000 + RESUME_SLACK_MS + VERSION_WAIT_MS + STATE_WAIT_MS);
+		expect(r.ctl.state()).not.toBe('frozen');
+	});
+
+	test('gone again during the hold: the countdown stops until the server says afresh', () => {
+		const r = rig();
+		backInHold(r);
+		r.network.connected = false;
+		r.ctl.noteDisconnect();
+		expect(r.ctl.isHolding()).toBe(false);
+		expect(r.overlay.setCountdown).toHaveBeenLastCalledWith(null);
+		jest.advanceTimersByTime(5000 + RESUME_SLACK_MS + 100);
+		expect(r.ctl.state()).toBe('frozen');
+	});
+
+	test('a plain freeze during the hold (another restart) ends the countdown', () => {
+		const r = rig();
+		backInHold(r);
+		r.ctl.freeze({ reason: 'restart' });
+		expect(r.ctl.isHolding()).toBe(false);
+		expect(r.ctl.state()).toBe('frozen');
+	});
+
+	test('an older server (no resumeInMs) thaws as soon as synced, as before', () => {
+		const r = rig();
+		restart(r);
+		r.ctl.noteServerThaw({ gapMs: 6000 });
+		r.ctl.noteServerVersion('v1', 'v1');
+		r.ctl.noteServerState();
+		expect(r.ctl.state()).toBe('thawing');
+		expect(r.overlay.setCountdown).not.toHaveBeenCalled();
+	});
+
+	test('server_resume while live is ignored', () => {
+		const r = rig();
+		expect(r.ctl.noteServerResume()).toBe(false);
+		expect(r.ctl.state()).toBe('live');
+	});
+
+	test('the banner text', () => {
+		expect(iceCountdownText(3)).toBe('❄ Thawing in 3…');
+		expect(iceCountdownText(0.2)).toBe('❄ Thawing in 1…');
+		expect(iceCountdownText(0)).toBe('❄ Thawing…');
+		expect(iceCountdownText(null)).toBe(ICE_BANNER_TEXT);
+		const overlay = createIceOverlay(document);
+		overlay.show();
+		overlay.setCountdown(4);
+		expect(document.getElementById('ice-banner').textContent).toBe('❄ Thawing in 4…');
+		overlay.setCountdown(null);
+		expect(document.getElementById('ice-banner').textContent).toBe(ICE_BANNER_TEXT);
 	});
 });
 
@@ -488,5 +613,240 @@ describe('real browser timers', () => {
 		e.key = 'ArrowLeft';
 		r.keyTarget.dispatchEvent(e);
 		expect(e.defaultPrevented).toBe(true);
+	});
+});
+
+describe('a count heard late', () => {
+	// (review 2026-12-09: correcting by the server's clock could end the
+	// count up to 3 s before the server resumed)
+	test("the count never ends before the server's own relative time", () => {
+		const r = rig();
+		restart(r);
+		// Whatever the server's epoch says, the page counts its 5 s.
+		r.ctl.noteServerThaw({ gapMs: 9000, resumeInMs: 5000, resumeAt: Date.now() + 2000 });
+		expect(r.overlay.setCountdown).toHaveBeenLastCalledWith(5);
+		jest.advanceTimersByTime(4100);
+		expect(r.overlay.setCountdown).toHaveBeenLastCalledWith(1);
+		expect(r.ctl.isHolding()).toBe(true);
+	});
+});
+
+// Review 2026-12-09 of the hold.
+describe('the hold: integrated review fixes', () => {
+	test('reloading into a new build: no resume, version or board wait thaws the old build', () => {
+		const r = rig({ reloadForNewBuild: jest.fn(() => true) });
+		restart(r);
+		r.ctl.noteServerThaw({ gapMs: 9000, resumeInMs: 3000 });
+		expect(r.ctl.noteServerVersion('v2', 'v1')).toBe(true);
+		r.ctl.noteServerState();
+		jest.advanceTimersByTime(3000);
+		r.ctl.noteServerResume();
+		jest.advanceTimersByTime(VERSION_WAIT_MS + STATE_WAIT_MS + 100);
+		expect(r.ctl.state()).toBe('frozen');
+		// (a reload that never happens: the fallback still lifts it)
+		jest.advanceTimersByTime(FALLBACK_MS);
+		expect(r.ctl.state()).not.toBe('frozen');
+	});
+
+	test('the hold with 0 ms left (the resume on its way) is still the hold, not a new restart', () => {
+		const r = rig();
+		restart(r);
+		r.ctl.noteServerThaw({ gapMs: 9000, resumeInMs: 2000 });
+		r.ctl.noteServerVersion('v1', 'v1');
+		r.ctl.noteServerState();
+		jest.advanceTimersByTime(2000);
+		// A late server_freeze from the hold: resumeAt set, nothing left.
+		r.ctl.freeze({ reason: 'thawing', resumeAt: 1_800_000_000_000, resumeInMs: 0 });
+		r.ctl.noteServerResume();
+		expect(r.ctl.state()).toBe('thawing');            // at once: nothing it knew was dropped
+	});
+
+	test('the countdown writes its banner only when the words change', () => {
+		const overlay = createIceOverlay(document);
+		overlay.show();
+		const banner = document.getElementById('ice-banner');
+		const writes = [];
+		new MutationObserver(m => writes.push(...m)).observe(banner, { childList: true, characterData: true, subtree: true });
+		overlay.setCountdown(4);
+		overlay.setCountdown(4);
+		overlay.setCountdown(3.6);   // (rounded by the caller: same words)
+		return Promise.resolve().then(() => {
+			const before = writes.length;
+			overlay.setCountdown(4);
+			return Promise.resolve().then(() => {
+				expect(writes.length).toBe(before);
+				expect(banner.textContent).toBe('❄ Thawing in 4…');
+			});
+		});
+	});
+});
+
+describe('the hold: review fixes', () => {
+	test('a page that loads during the hold: the board it got then counts, so it thaws on the resume', () => {
+		const r = rig();
+		r.ctl.freeze({ reason: 'thawing', resumeInMs: 3000 });
+		r.ctl.noteServerThaw({ gapMs: 9000, resumeInMs: 3000 });
+		r.ctl.noteServerVersion('v1', 'v1');
+		r.ctl.noteServerState();                          // its board, during the hold
+		expect(r.ctl.state()).toBe('frozen');
+		r.ctl.noteServerResume();
+		expect(r.ctl.state()).toBe('thawing');            // at once, not STATE_WAIT_MS later
+	});
+
+	test('a board before any hold or reconnect still does not count', () => {
+		const r = rig();
+		r.ctl.freeze({ reason: 'restart' });
+		r.ctl.noteServerState();
+		r.ctl.noteServerResume();                         // (a stray resume)
+		r.ctl.noteServerVersion('v1', 'v1');
+		expect(r.ctl.state()).toBe('frozen');
+		jest.advanceTimersByTime(STATE_WAIT_MS - 10);
+		expect(r.ctl.state()).toBe('frozen');
+	});
+
+	test('the fallback never lifts the ice mid-hold, however long the restart took', () => {
+		const r = rig();
+		r.ctl.freeze({ reason: 'restart' });
+		r.network.connected = false;
+		r.ctl.noteDisconnect();
+		jest.advanceTimersByTime(FALLBACK_MS - 2000);      // a slow restart
+		r.network.connected = true;
+		r.ctl.noteConnect();
+		r.ctl.noteServerThaw({ gapMs: 50000, resumeInMs: 5000 });
+		r.ctl.noteServerVersion('v1', 'v1');
+		r.ctl.noteServerState();
+		jest.advanceTimersByTime(4900);                   // past the freeze's 45 s
+		expect(r.ctl.state()).toBe('frozen');
+		expect(r.ctl.isHolding()).toBe(true);
+		r.ctl.noteServerResume();
+		expect(r.ctl.state()).toBe('thawing');
+		expect(r.toast).not.toHaveBeenCalled();
+	});
+
+	test('a long hold (the playtest override) is not cut short by the fallback either', () => {
+		const r = rig();
+		restart(r);
+		r.ctl.noteServerThaw({ gapMs: 70000, resumeInMs: 60000 });
+		r.ctl.noteServerVersion('v1', 'v1');
+		r.ctl.noteServerState();
+		jest.advanceTimersByTime(59000);
+		expect(r.ctl.state()).toBe('frozen');
+		r.ctl.noteServerResume();
+		expect(r.ctl.state()).toBe('thawing');
+	});
+
+	test('…but the server gone again mid-hold: the full fallback is back', () => {
+		const r = rig();
+		restart(r);
+		r.ctl.noteServerThaw({ gapMs: 9000, resumeInMs: 5000 });
+		r.network.connected = false;
+		r.ctl.noteDisconnect();
+		jest.advanceTimersByTime(FALLBACK_MS - 100);
+		expect(r.ctl.state()).toBe('frozen');
+		jest.advanceTimersByTime(200);
+		expect(r.ctl.state()).not.toBe('frozen');
+	});
+
+	test('a restart during the hold: what the old server said no longer thaws the page', () => {
+		const r = rig();
+		restart(r);
+		r.ctl.noteServerThaw({ gapMs: 9000, resumeInMs: 5000 });
+		r.ctl.noteServerState();
+		// (its version timer is still pending)
+		r.ctl.freeze({ reason: 'restart' });               // going down again
+		expect(r.ctl.isHolding()).toBe(false);
+		r.ctl.noteServerState();
+		jest.advanceTimersByTime(VERSION_WAIT_MS + STATE_WAIT_MS + 5000 + 2000);
+		expect(r.ctl.state()).toBe('frozen');
+		// …and the fallback is the full one again, from the new freeze.
+		jest.advanceTimersByTime(FALLBACK_MS);
+		expect(r.ctl.state()).not.toBe('frozen');
+	});
+
+	test('the shelter clock started during the hold moves only by its own frozen part', () => {
+		jest.setSystemTime(1_000_000);
+		startShelterClock(60_000, { getState: () => ({ frozen: false }) });
+		// Frozen 3 s of its life; the server shifted its clocks by 12 s.
+		holdShelterClock(12_000, 1_000_000 + 3000);
+		jest.setSystemTime(1_000_000 + 3000);
+		expect(tickShelterClock(1_000_000 + 3000 + 59_999)).toBe(true);
+		expect(tickShelterClock(1_000_000 + 3000 + 60_001)).toBe(false);
+		endShelterClock();
+	});
+});
+
+describe('"Reconnected!" waits for the server\'s greeting', () => {
+	test('shown when player_id comes (and the page is not iced then)', () => {
+		const shown = [];
+		let iced = false;
+		const t = createDeferredBackToast({ show: (m) => { if (!iced) shown.push(m); } });
+		t.defer(RECONNECTED_TEXT, 2000);
+		expect(shown).toEqual([]);
+		t.flush();
+		expect(shown).toEqual([RECONNECTED_TEXT]);
+		// A server in its hold: server_freeze comes before player_id.
+		t.defer(RECONNECTED_TEXT, 2000);
+		iced = true;
+		t.flush();
+		expect(shown).toEqual([RECONNECTED_TEXT]);
+	});
+
+	test('no greeting (an old server): said after a short wait, once', () => {
+		const show = jest.fn();
+		const t = createDeferredBackToast({ show });
+		t.defer(RECONNECTED_TEXT, 2000);
+		jest.advanceTimersByTime(BACK_TOAST_WAIT_MS);
+		expect(show).toHaveBeenCalledTimes(1);
+		t.flush();
+		expect(show).toHaveBeenCalledTimes(1);
+	});
+
+	test('the connection going again before the greeting: never said', () => {
+		const show = jest.fn();
+		const t = createDeferredBackToast({ show });
+		t.defer(RECONNECTED_TEXT, 2000);
+		t.cancel();
+		jest.advanceTimersByTime(BACK_TOAST_WAIT_MS * 2);
+		t.flush();
+		expect(show).not.toHaveBeenCalled();
+	});
+});
+
+describe('the banner keeps clear of the sea readout', () => {
+	test('16% down, or just under the sea readout when that reaches lower', () => {
+		Object.defineProperty(window, 'innerHeight', { configurable: true, value: 640 });
+		expect(iceBannerTop(document)).toBe(Math.round(640 * 0.16));
+		const hud = document.createElement('div');
+		hud.id = 'tetches-sea-hud';
+		hud.getBoundingClientRect = () => ({ top: 124, bottom: 160, height: 36, left: 0, right: 200 });
+		document.body.appendChild(hud);
+		expect(iceBannerTop(document)).toBe(170);
+		const overlay = createIceOverlay(document);
+		overlay.show();
+		expect(document.getElementById('ice-banner').style.top).toBe('170px');
+		hud.getBoundingClientRect = () => ({ top: 300, bottom: 336, height: 36, left: 0, right: 200 });
+		overlay.setCountdown(3);
+		expect(document.getElementById('ice-banner').style.top).toBe('346px');
+	});
+
+	test('the side HUD only where it reaches into the banner\'s column (a phone), never past half the screen', () => {
+		Object.defineProperty(window, 'innerHeight', { configurable: true, value: 640 });
+		Object.defineProperty(window, 'innerWidth', { configurable: true, value: 360 });
+		const add = (id, rect) => {
+			const el = document.createElement('div');
+			el.id = id;
+			el.getBoundingClientRect = () => ({ height: rect.bottom - rect.top, ...rect });
+			document.body.appendChild(el);
+			return el;
+		};
+		add('tetches-sea-hud', { top: 102, bottom: 144, left: 40, right: 218 });
+		const ship = add('longship-button', { top: 172, bottom: 214, left: 214, right: 352 });
+		const column = { left: 94, right: 266 };
+		expect(iceBannerTop(document, column)).toBe(224);
+		// Off to the side of the banner (a wide screen): ignored.
+		expect(iceBannerTop(document, { left: 40, right: 200 })).toBe(154);
+		// Reaching past half the screen: not chased down.
+		ship.getBoundingClientRect = () => ({ top: 200, bottom: 400, height: 200, left: 214, right: 352 });
+		expect(iceBannerTop(document, column)).toBe(154);
 	});
 });

@@ -165,5 +165,22 @@ describe('dormantKingdom', () => {
 		const world = setup();
 		expect(svc.restorePlayer('back', 'sideways', 'Back').success).toBe(false);
 		expect(world.players.back.shelteredUntil).toBeUndefined();
+
+		// Restored during the hold after a restart (review 2026-12-09): the
+		// shelter and the young-kingdom window start when play resumes, and
+		// the page is told the shelter without the hold (it holds its own
+		// countdown while iced).
+		const freeze = require('../../server/world/freeze');
+		const resumeAt = Date.now() + 4000;
+		freeze.enter({ reason: 'thawing', resumeAt });
+		try {
+			const held = setup();
+			const result = svc.restorePlayer('back', 'fresh', 'Back');
+			expect(held.players.back.shelteredUntil).toBe(resumeAt + captureShield.SHIELD.NEW_KINGDOM_MS);
+			expect(held.players.back.foundedAt).toBe(resumeAt);
+			expect(result.shelteredMs).toBe(captureShield.SHIELD.NEW_KINGDOM_MS);
+		} finally {
+			freeze.reset();
+		}
 	});
 });

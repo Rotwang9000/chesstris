@@ -66,3 +66,47 @@ export function recoverAfterReconnect(gameState, deps = {}) {
 	if (wasLost && typeof deps.toast === 'function') deps.toast(RECONNECTED_TEXT, 2000);
 	return out;
 }
+
+/** How long "Reconnected!" waits for the server's greeting at most. */
+export const BACK_TOAST_WAIT_MS = 1500;
+
+/**
+ * "Reconnected!" held until the server has greeted the page (its
+ * `player_id`): a server still holding play after a restart says
+ * `server_freeze` first, and the page turns to ice instead — `show`
+ * then finds it iced and says nothing. Not greeted within
+ * BACK_TOAST_WAIT_MS (an old server): said anyway, the same way.
+ *
+ * @param {Object} deps
+ * @param {Function} deps.show      (message, duration) => void
+ * @param {Object} [deps.timers]    { setTimeout, clearTimeout }
+ * `cancel()` drops one still waiting (the connection went again before
+ * the greeting: "Reconnected!" would be said while offline).
+ *
+ * @returns {{ defer: Function, flush: Function, cancel: Function }}
+ */
+export function createDeferredBackToast({
+	show,
+	timers = { setTimeout: (fn, ms) => setTimeout(fn, ms), clearTimeout: (t) => clearTimeout(t) },
+} = {}) {
+	let pending = null;
+	let timer = null;
+	function flush() {
+		if (timer) { timers.clearTimeout(timer); timer = null; }
+		const p = pending;
+		pending = null;
+		if (p) {
+			try { show(p.message, p.duration); } catch (_e) { /* best-effort */ }
+		}
+	}
+	function defer(message, duration) {
+		pending = { message, duration };
+		if (timer) timers.clearTimeout(timer);
+		timer = timers.setTimeout(flush, BACK_TOAST_WAIT_MS);
+	}
+	function cancel() {
+		if (timer) { timers.clearTimeout(timer); timer = null; }
+		pending = null;
+	}
+	return { defer, flush, cancel };
+}

@@ -237,6 +237,24 @@ describe('downtime pause', () => {
 		expect(battle.seaRev).toBe(rev + 2);
 	});
 
+	// Review 2026-12-09: down just under the 30 min cap, the world's clocks
+	// moved by the downtime + the 5 s hold, but the sea was cut at 30 min.
+	test('after a thaw the sea waits exactly as long as the world clocks moved (past the 30 min cap)', () => {
+		const battle = startTide();
+		const t = battle.startedAt + 200000;
+		manager.seaTick({ now: t });
+		const shift = 30 * 60 * 1000 - 1000 + 5000;      // 29:59 down + the hold
+		buildManager().init({ now: t + shift, maxPauseMs: shift + 2 * sea.SEA.TICK_MS });
+		expect(battle.seaPlan.offsetMs).toBe(shift);
+		// …and never more than the world moved.
+		const battle2 = startTide();
+		const t2 = battle2.startedAt + 200000;
+		manager.seaTick({ now: t2 });
+		buildManager().init({ now: t2 + 90000, maxPauseMs: 60000 });
+		expect(battle2.seaPlan.offsetMs).toBe(60000);
+		expect(sea.pauseSea(battle2, 10 * 60 * 1000, { maxMs: 1000 })).toBe(1000);
+	});
+
 	test('a quick (fronts) battle restarted in the calm waits out the downtime; nothing sinks twice', () => {
 		const created = manager.createBattle({ hostId: 'host1', hostName: 'Hosty', seatCount: 2 });
 		manager.joinBattle({ code: created.battle.code, playerId: 'guest1', playerName: 'Guesty' });

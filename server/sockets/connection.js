@@ -456,7 +456,8 @@ function handleDisconnect(socket, playerId, services) {
 	// have hit zero pieces via island decay; we just don't pre-empt it.
 	const record = World.getPlayer(playerId);
 	if (record) {
-		record.lastDisconnectAt = Date.now();
+		// (gone during the hold after a restart: as of when play resumes)
+		record.lastDisconnectAt = freeze.playNow();
 		// `lastActiveAt` keeps moving with reconnects, so don't bump
 		// it backwards here — the dissolve-timing code uses it as a
 		// freshness signal.

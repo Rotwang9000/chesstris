@@ -25,7 +25,8 @@ const worldShips = require('../world/worldShips');
 const worldShipPlanner = require('./worldShipPlanner');
 const { afterSail } = require('../world/sailEffects');
 const Sessions = require('../world/Sessions');
-const { hasSea, sinkAtMs, seaWarningMs, isTide, planOf, playRadiusAt } = require('../battle/sea');
+const { hasSea, sinkAtMs, seaWarningMs, isTide, planOf, playRadiusAt, seaClock } = require('../battle/sea');
+const suddenDeath = require('../battle/suddenDeath');
 const { radialBand } = require('../battle/geometry');
 const {
 	nearestEnemyFocus,
@@ -95,6 +96,8 @@ function triageForSea(battle, captures, quiet, {
 	now = Date.now(), moveIntervalMs = 10000, isShipSquare = null, lifeboatSinkAt = null, kingPosition = null,
 } = {}) {
 	if (!hasSea(battle)) return { captures, quiet, escapes: [], kingPull: [], kingUnblock: [] };
+	// (sudden death: the sea stands where it halted, at the end of its pause)
+	now = seaClock(battle, now);
 	const tide = isTide(battle);
 	const horizon = now + Math.max(seaWarningMs(battle) * 2, moveIntervalMs * 1.5,
 		tide ? TIDE_TRIAGE_HORIZON_MS * seaTimeScale(battle) : 0);
@@ -158,6 +161,25 @@ const DIAGONAL_DIRS = Object.freeze([[1, 1], [1, -1], [-1, 1], [-1, -1]]);
  * the enemy loses its raider until the 45 s rebuild, and we gain one.
  */
 const SEIZE_BONUS = 5;
+
+/**
+ * Sudden death: the captures that count (of a rival still in it), the
+ * ones that remove a piece at once first. Empty when sudden death isn't
+ * running or none counts. Taking a king only starts a check, so king
+ * captures lead only when there is nothing else.
+ */
+function suddenDeathCaptureOrder(world, battle, captures, pieceAt) {
+	if (!captures.length || !suddenDeath.isActive(battle)) return [];
+	const rivals = new Set((battle.suddenDeath.seats || []).map(String));
+	const victimOf = c => pieceAt(c.target.x, c.target.z);
+	const counts = c => {
+		const v = victimOf(c);
+		return !!v && rivals.has(String(v.player));
+	};
+	const isKing = c => String(victimOf(c)?.type || '').toUpperCase() === 'KING';
+	const plain = captures.filter(c => counts(c) && !isKing(c));
+	return plain.length > 0 ? plain : captures.filter(c => counts(c) && isKing(c));
+}
 
 function createAiActions({
 	io, gameManager, broadcaster, integrityService, spectatorRegistry, lineClearService,
@@ -658,7 +680,10 @@ function createAiActions({
 				return lifeboats.get(key);
 			};
 		}
-		const sea = triageForSea(activeBattleForSeat(world, computerId), captures, quiet, seaOptions);
+		const seatBattle = activeBattleForSeat(world, computerId);
+		// (every capture, before the sea triage drops any: see sudden death below)
+		const allCaptures = captures;
+		const sea = triageForSea(seatBattle, captures, quiet, seaOptions);
 		({ captures, quiet } = sea);
 		if (viking) captures = orderShipCaptures(world, captures);
 		// World longships: raiders, passengers and harbour boarding.
@@ -745,6 +770,17 @@ function createAiActions({
 				(SEA_RESCUE_ORDER[String(c.piece.type).toUpperCase()] || 0) === topValue);
 			pool = urgent.concat(pool.filter(c => !urgent.includes(c)));
 			priorityCount = urgent.length;
+		}
+
+		// Sudden death (battle/suddenDeath.js): the first capture of a rival
+		// wins the battle, and the sea is halted — it beats everything, even
+		// a capture onto ground the sea will take later. Taking a king only
+		// starts a check (nothing is removed yet), so any other rival piece
+		// goes first; a stray piece of a seat already out does not count.
+		const sdHead = suddenDeathCaptureOrder(world, seatBattle, allCaptures, pieceAt);
+		if (sdHead.length > 0) {
+			pool = sdHead.concat(pool.filter(c => !sdHead.includes(c)));
+			priorityCount = sdHead.length;
 		}
 
 		const maxAttempts = Math.min(pool.length, 20);
@@ -1364,9 +1400,31 @@ function createAiActions({
 		};
 	}
 
+	/**
+	 * Sudden death: does this bot have a capture that would win it now?
+	 * (The runner then plays chess before sailing or building.)
+	 */
+	function hasSuddenDeathCapture(computerId) {
+		const world = World.getWorld();
+		const battle = activeBattleForSeat(world, computerId);
+		if (!world || !suddenDeath.isActive(battle)) return false;
+		const pieceAt = (x, z) => (world.chessPieces || []).find(p =>
+			p && p.position && p.position.x === x && p.position.z === z);
+		const captures = [];
+		for (const piece of world.chessPieces || []) {
+			if (!piece || String(piece.player) !== String(computerId) || !piece.position || piece.awaitingPromotion) continue;
+			for (const target of enumerateMovesForPiece(world, piece)) {
+				const victim = pieceAt(target.x, target.z);
+				if (victim && String(victim.player) !== String(computerId)) captures.push({ piece, target });
+			}
+		}
+		return suddenDeathCaptureOrder(world, battle, captures, pieceAt).length > 0;
+	}
+
 	return {
 		performStrategicTetrominoPlacement,
 		performStrategicChessMove,
+		hasSuddenDeathCapture,
 		performCheckEscape,
 		maybeSail,
 		prefersChessMove,
@@ -1374,4 +1432,4 @@ function createAiActions({
 	};
 }
 
-module.exports = { createAiActions, triageForSea, placementMeetsWall };
+module.exports = { createAiActions, triageForSea, placementMeetsWall, suddenDeathCaptureOrder };

@@ -49,12 +49,14 @@ const crypto = require('crypto');
 const World = require('../world/World');
 const Sessions = require('../world/Sessions');
 const { generateGameKey } = require('../auth/gameKey');
+const { normaliseArmy, armyLayout, armySize, armyForNewBattle } = require('./army');
 const {
 	BATTLE,
 	arenaCentreForSlot,
 	ringCells,
 	seatHomeZones,
 	playRadiusForSeats,
+	radialBand,
 } = require('./geometry');
 const {
 	COMPUTER_DIFFICULTY,
@@ -82,12 +84,17 @@ const {
 	newTideState,
 	isTide,
 	pauseSea,
+	sinkAtMs,
+	seaClock,
 } = require('./sea');
+const seaPlan = require('./seaPlan');
+const suddenDeath = require('./suddenDeath');
 const tide = require('./tide');
 const pieces = require('../game/pieces');
 const { EDITIONS, normaliseEdition, battleEdition, isVikingBattle } = require('./edition');
 const ships = require('./ships');
 const shipRules = require('./shipRules');
+const freeze = require('../world/freeze');
 
 const LOBBY_TIMEOUT_MS = 15 * 60 * 1000;   // Unstarted battles evaporate.
 const ACTIVE_TIMEOUT_MS = 2 * 60 * 60 * 1000; // Hard cap on battle length.
@@ -143,6 +150,23 @@ function createBattleManager({ gameManager, aiRunner, broadcaster, persistence, 
 	function getBattle(battleId) {
 		return battleId ? battles()[String(battleId)] || null : null;
 	}
+
+	// Sudden death: the first capture wins, so it is noted the moment it
+	// is recorded (game/pieces.js), in order; the next sea tick settles it.
+	pieces.setCaptureHook((_world, { captorId, victim } = {}) => {
+		const record = World.getPlayer(captorId);
+		const battle = record && record.battleId ? getBattle(record.battleId) : null;
+		if (!battle || battle.status !== 'active') return;
+		// (a piece of a seat that has left or is out is no rival; its king
+		// may be the piece being taken, so not seatIsAlive)
+		const victimRecord = victim ? World.getPlayer(victim.player) : null;
+		if (!victimRecord || victimRecord.eliminated) return;
+		if (suddenDeath.noteCapture(battle, captorId, victim && victim.player, Date.now())) {
+			console.log(`[Battle] ${battle.code} sudden death: first capture by ${captorId}`);
+			World.markDirty();
+			persistence.markDirty();
+		}
+	});
 
 	function battleByCode(code) {
 		const wanted = String(code || '').trim().toUpperCase();
@@ -236,6 +260,9 @@ function createBattleManager({ gameManager, aiRunner, broadcaster, persistence, 
 			// Clients adopt the battle's edition (never their own URL) on
 			// join, bot takeover and reconnect.
 			edition: battleEdition(battle),
+			army: normaliseArmy(battle.army),
+			armyChosen: !!battle.armyChosen,
+			armySize: armySize(battle.army),
 			sea: publicSea(battle),
 			isPublic: !!battle.isPublic,
 			startsInMs: battle.isPublic && battle.status === 'lobby'
@@ -315,7 +342,7 @@ function createBattleManager({ gameManager, aiRunner, broadcaster, persistence, 
 	 */
 	function createBattle({
 		hostId, hostName, seatCount = 2, botDifficulty = 'auto', mode = BATTLE_MODES.QUICK,
-		edition = EDITIONS.STANDARD,
+		edition = EDITIONS.STANDARD, army = null,
 	}) {
 		const seats = Number(seatCount);
 		if (!Number.isInteger(seats) || seats < BATTLE.MIN_SEATS || seats > BATTLE.MAX_SEATS) {
@@ -338,6 +365,7 @@ function createBattleManager({ gameManager, aiRunner, broadcaster, persistence, 
 		let guard = 0;
 		while (battleByCode(code) && guard++ < 20) code = generateGameKey();
 		const id = newBattleId();
+		const dealt = armyForNewBattle(normaliseBattleMode(mode), army);
 
 		const battle = {
 			id,
@@ -349,6 +377,11 @@ function createBattleManager({ gameManager, aiRunner, broadcaster, persistence, 
 			botDifficulty: normaliseBotDifficulty(botDifficulty),
 			mode: normaliseBattleMode(mode),
 			edition: normaliseEdition(edition),
+			// How many pieces each seat starts with (server/battle/army.js):
+			// the one asked for, else the mode's default. `armyChosen` lets
+			// a rematch keep a chosen army and otherwise follow the mode.
+			army: dealt.army,
+			armyChosen: dealt.chosen,
 			hostId: String(hostId),
 			createdAt: Date.now(),
 			startedAt: null,
@@ -449,7 +482,8 @@ function createBattleManager({ gameManager, aiRunner, broadcaster, persistence, 
 			record.connected = true;
 			if (playerName) record.name = `⚔ ${playerName}`;
 			delete record.strategy;
-			record.lastActiveAt = Date.now();
+			// (taken back during the hold after a restart: as of the resume)
+			record.lastActiveAt = freeze.playNow();
 		}
 		Sessions.setAlias(seat.seatId, String(playerId));
 		stampRealPlayer(playerId, battle.id);
@@ -628,7 +662,9 @@ function createBattleManager({ gameManager, aiRunner, broadcaster, persistence, 
 			? BOT_PACE.DEFAULT_INTERVAL_MS
 			: (MIN_COMPUTER_MOVE_INTERVAL_MS[botProfile] || 10000);
 
-		const zones = seatHomeZones(battle.centre, battle.seats.length);
+		// Battles saved before armies existed have none: the full army.
+		const layout = armyLayout(battle.army);
+		const zones = seatHomeZones(battle.centre, battle.seats.length, { longSide: layout.width });
 		for (const seat of battle.seats) {
 			const zone = zones[seat.index];
 			const record = World.upsertPlayer(seat.seatId, {
@@ -649,7 +685,7 @@ function createBattleManager({ gameManager, aiRunner, broadcaster, persistence, 
 			});
 
 			world.homeZones[seat.seatId] = zone;
-			const pieces = gameManager.chessManager.initializeChessPieces(world, seat.seatId, zone);
+			const pieces = gameManager.chessManager.initializeChessPieces(world, seat.seatId, zone, layout, { rotational: true });
 			if (Array.isArray(pieces) && pieces.length > 0) {
 				world.chessPieces.push(...pieces);
 			}
@@ -817,31 +853,17 @@ function createBattleManager({ gameManager, aiRunner, broadcaster, persistence, 
 				continue;
 			}
 			if (!battle || battle.status !== 'active' || !hasSea(battle)) continue;
-			if (isTide(battle)) {
-				if (tideTick(battle, now)) changed = true;
-				continue;
-			}
-			const since = Number.isFinite(battle.seaSunkUntil) ? battle.seaSunkUntil : seaStartMs(battle) - 1;
-			if (now <= since) {
-				// v2: the clock mark stays fresh through the calm too, so a
-				// restart then pauses the sea by the downtime.
-				if (planOf(battle) && now < seaStartMs(battle)) battle.seaSunkUntil = now;
-				continue;
-			}
-			for (const { x, z, t } of cellsSinkingBetween(battle, since, now)) {
-				if (sinkCell(battle, x, z, t)) changed = true;
-			}
-			// Ground that reappeared on drowned squares (line-clear gravity
-			// can drop a block there) goes straight back under. Ships are
-			// left alone: they can't sail onto sunk water, and the pass
-			// above already sank any that were caught.
-			const cells = World.getWorld().board?.cells || {};
-			for (const { x, z, t } of cellsSunkBy(battle, Math.min(now, since))) {
-				const cell = cells[`${x},${z}`];
-				if (!cell || (Array.isArray(cell) && (cell.length === 0 || shipRules.cellHasShip(cell)))) continue;
-				if (sinkCell(battle, x, z, t)) changed = true;
-			}
-			battle.seaSunkUntil = now;
+			// When the sea last ran (a restart pauses it by the time since;
+			// `seaSunkUntil` can't say while a sudden death holds it ahead).
+			battle.seaSeenAt = now;
+			// A sudden death that is decided or out of time settles first,
+			// on the board as it stood (the sea resumes after it, if level).
+			if (settleSuddenDeath(battle, now)) changed = true;
+			if (battle.status !== 'active') continue;
+			if (isTide(battle) ? tideTick(battle, now) : frontsTick(battle, now)) changed = true;
+			// After the sinking: what was due by now has gone before a
+			// sudden death halts the rest.
+			if (battle.status === 'active' && startSuddenDeath(battle, now)) changed = true;
 		}
 		if (changed) {
 			World.markDirty();
@@ -849,6 +871,159 @@ function createBattleManager({ gameManager, aiRunner, broadcaster, persistence, 
 			broadcaster.broadcastGameUpdate();
 		}
 		return changed;
+	}
+
+	/**
+	 * Ground that reappeared on drowned squares (line-clear gravity can
+	 * drop a block there) goes straight back under. Ships are left alone:
+	 * they can't sail onto sunk water, and the sinking pass already sank
+	 * any that were caught.
+	 */
+	function resinkDrowned(battle, until) {
+		let changed = false;
+		const cells = World.getWorld().board?.cells || {};
+		for (const { x, z, t } of cellsSunkBy(battle, until)) {
+			const cell = cells[`${x},${z}`];
+			if (!cell || (Array.isArray(cell) && (cell.length === 0 || shipRules.cellHasShip(cell)))) continue;
+			if (sinkCell(battle, x, z, t)) changed = true;
+		}
+		return changed;
+	}
+
+	/** Quick fronts (or a v1 spiral): sink every cell that is due. */
+	function frontsTick(battle, now) {
+		let changed = false;
+		const since = Number.isFinite(battle.seaSunkUntil) ? battle.seaSunkUntil : seaStartMs(battle) - 1;
+		if (now <= since) {
+			// v2: the clock mark stays fresh through the calm too, so a
+			// restart then pauses the sea by the downtime.
+			if (planOf(battle) && now < seaStartMs(battle)) battle.seaSunkUntil = now;
+			// Sudden death holds the sea (seaSunkUntil sits at its end, and
+			// the paused plan is read at the sea's own clock): ground that
+			// reappears on drowned squares still goes back under meanwhile.
+			return suddenDeath.isActive(battle)
+				? resinkDrowned(battle, Math.min(since, seaClock(battle, now)))
+				: false;
+		}
+		for (const { x, z, t } of cellsSinkingBetween(battle, since, now)) {
+			if (sinkCell(battle, x, z, t)) changed = true;
+		}
+		if (resinkDrowned(battle, Math.min(now, since))) changed = true;
+		battle.seaSunkUntil = now;
+		return changed;
+	}
+
+	/** Every seat still standing, with its king (null if it has none on the board). */
+	function standingKings(battle) {
+		const all = World.getWorld().chessPieces || [];
+		return battle.seats.filter(seatIsAlive).map(seat => ({
+			seatId: String(seat.seatId),
+			king: all.find(p => p && p.position && String(p.player) === String(seat.seatId)
+				&& String(p.type || '').toUpperCase() === 'KING') || null,
+		}));
+	}
+
+	function announceSea(battle, now) {
+		emitToSeatHumans(battle, 'battle_sea', { battleId: battle.id, sea: publicSea(battle, now) });
+		World.markDirty();
+		persistence.markDirty();
+	}
+
+	/**
+	 * Sudden death (battle/suddenDeath.js): start it when the sea is about
+	 * to take every standing king at once. Runs after the sinking, so what
+	 * was due by now has gone before the halt.
+	 * @returns {boolean} the battle changed
+	 */
+	/**
+	 * Tide: a flood's hold (rowers shoring the wall) is decided only when
+	 * the flood comes, so until then the kings' shared sink time leaves it
+	 * out. If a seat would shore the kings' flood, wait for that decision:
+	 * the flood may well come later, and sudden death must not end a
+	 * battle the shored tide would have let go on. (Ships are judged at
+	 * the flood's time, as the decision will be.)
+	 */
+	function tideHoldPending(battle, standing, shared) {
+		if (!isTide(battle) || !battle.centre) return false;
+		const plan = planOf(battle);
+		const king = standing[0] && standing[0].king && standing[0].king.position;
+		if (!plan || !king) return false;
+		const band = radialBand(battle.centre, king.x, king.z);
+		const k = plan.outerBand - band;
+		const state = battle.tide || {};
+		const decided = Number.isInteger(state.decided) ? state.decided : -1;
+		if (!(k >= 0) || k <= decided) return false;
+		const found = ships.shoringSeats(World.getWorld(), battle, shared, { floodingBand: band, isAlive: seatIsAlive }) || {};
+		const seats = Object.keys(found).filter(id => Array.isArray(found[id]) && found[id].length > 0);
+		if (seats.length === 0) return false;
+		// (a hold the per-battle cap leaves no room for changes nothing)
+		return seaPlan.clipHold(plan, state.holds || [], k, seats.length * plan.holdPerSeatMs) > 0;
+	}
+
+	function startSuddenDeath(battle, now) {
+		// (a v1 spiral sea cannot be halted: those battles keep their draw)
+		if (!planOf(battle) || battle.suddenDeath) return false;
+		const standing = standingKings(battle);
+		const shared = suddenDeath.dueToStart(battle, standing, (x, z) => sinkAtMs(battle, x, z), now);
+		if (shared === null) return false;
+		if (tideHoldPending(battle, standing, shared)) return false;
+		const sd = suddenDeath.begin(battle, standing.map(s => s.seatId), now);
+		// The sea halts: every later sink time moves by the duration (and
+		// sea.seaClock reads it at the halt meanwhile).
+		pauseSea(battle, sd.endsAt - sd.startedAt);
+		announceSea(battle, now);
+		console.log(`[Battle] ${battle.code} sudden death (${Math.round((sd.endsAt - now) / 1000)}s): ${sd.seats.join(', ')}`);
+		return true;
+	}
+
+	/** Each seat's material, captures made and moves made, for the on-time decider. */
+	function onTimeScores(seatIds) {
+		const captures = {};
+		const moves = {};
+		for (const id of seatIds) {
+			const record = World.getPlayer(id);
+			captures[id] = Number(record?.captureCount) || 0;
+			moves[id] = Number(record?.moveCount) || 0;
+		}
+		return { material: suddenDeath.materialBySeat(World.getWorld().chessPieces, seatIds), captures, moves };
+	}
+
+	/**
+	 * Settle a running sudden death that is decided (a first capture) or
+	 * out of time. Runs BEFORE the sea tick: the decider sees the board as
+	 * it stood when the clock ran out, not after the resumed sea moved on.
+	 * @returns {boolean} the battle changed
+	 */
+	function settleSuddenDeath(battle, now) {
+		if (!suddenDeath.isActive(battle)) return false;
+		const sd = battle.suddenDeath;
+		if (sd.winnerSeatId) {
+			sd.outcome = suddenDeath.OUTCOMES.FIRST_CAPTURE;
+			finishBattle(battle, { reason: 'sudden_death', winnerSeatId: sd.winnerSeatId, tiebreak: sd.outcome });
+			return true;
+		}
+		if (now < sd.endsAt) return false;
+		const stillIn = sd.seats.filter(id => {
+			const seat = battle.seats.find(st => String(st.seatId) === id);
+			return seat && seatIsAlive(seat);
+		});
+		// (one left: the ordinary sweep finishes it, and finishBattle
+		// closes the sudden death)
+		if (stillIn.length < 2) return false;
+		sd.scores = onTimeScores(stillIn);
+		sd.material = sd.scores.material;
+		const decided = suddenDeath.decideOnTime(sd.scores);
+		if (decided) {
+			sd.outcome = decided.by;
+			finishBattle(battle, { reason: 'sudden_death', winnerSeatId: decided.winnerSeatId, tiebreak: decided.by });
+			return true;
+		}
+		// Level on all three: the sea picks up where it halted.
+		sd.outcome = suddenDeath.OUTCOMES.LEVEL;
+		battle.seaRev = (Number(battle.seaRev) || 0) + 1;
+		announceSea(battle, now);
+		console.log(`[Battle] ${battle.code} sudden death level (material, captures, moves); the sea resumes`);
+		return true;
 	}
 
 	/**
@@ -1027,10 +1202,18 @@ function createBattleManager({ gameManager, aiRunner, broadcaster, persistence, 
 				shoredMs: Number(battle.tide?.shoredMs?.[seat.seatId]) || 0,
 			};
 		});
+		// Decided on time in sudden death: the seats still standing rank by
+		// the same scores that decided it (material, captures, moves).
+		const sd = battle.suddenDeath;
+		const onTime = sd && sd.scores && suddenDeath.ON_TIME_ORDER.includes(sd.outcome) ? sd.scores : null;
 		rows.sort((a, b) => {
 			if (a.seatId === battle.winnerSeatId) return -1;
 			if (b.seatId === battle.winnerSeatId) return 1;
 			if (a.alive !== b.alive) return a.alive ? -1 : 1;
+			if (a.alive && onTime) {
+				const byScores = suddenDeath.compareOnTime(onTime, a.seatId, b.seatId);
+				if (byScores) return byScores;
+			}
 			if (a.alive) return b.piecesLeft - a.piecesLeft;
 			return (b.outAt || 0) - (a.outAt || 0);
 		});
@@ -1082,17 +1265,60 @@ function createBattleManager({ gameManager, aiRunner, broadcaster, persistence, 
 		return last.length > 1 && last.every(seat => seat.drowned);
 	}
 
-	function finishBattle(battle, { reason }) {
+	/** What the results say about a sudden death, if the battle had one. */
+	function suddenDeathResults(battle) {
+		const sd = battle.suddenDeath;
+		if (!sd) return {};
+		const out = { suddenDeath: { outcome: sd.outcome || null } };
+		if (sd.scores) {
+			out.suddenDeath.scores = JSON.parse(JSON.stringify(sd.scores));
+			out.material = { ...sd.scores.material };
+		}
+		return out;
+	}
+
+	/** The parts of `results` that are not the standings (kept on the record). */
+	function outcomeFields(results) {
+		const out = { reason: results.reason };
+		for (const key of ['tiebreak', 'material', 'suddenDeath']) {
+			if (results[key] !== undefined) out[key] = results[key];
+		}
+		return out;
+	}
+
+	/**
+	 * `winnerSeatId` / `tiebreak`: a winner decided another way (sudden
+	 * death), with the seats it beat still standing.
+	 */
+	function finishBattle(battle, { reason, winnerSeatId = null, tiebreak: decidedBy = null }) {
 		const now = Date.now();
+		// A sudden death still running when the battle ends another way: a
+		// first capture already decided it (the 5 s sweep can beat the sea
+		// tick to a king capture); otherwise it closes with this ending.
+		if (suddenDeath.isActive(battle)) {
+			const sd = battle.suddenDeath;
+			if (sd.winnerSeatId && !decidedBy) {
+				reason = 'sudden_death';
+				winnerSeatId = sd.winnerSeatId;
+				decidedBy = suddenDeath.OUTCOMES.FIRST_CAPTURE;
+			}
+			sd.outcome = decidedBy || reason;
+		}
 		stampKnockouts(battle, now);
 		const alive = battle.seats.filter(seatIsAlive);
 		battle.status = 'finished';
 		battle.finishedAt = now;
-		battle.winnerSeatId = alive.length === 1 ? alive[0].seatId : lastKingAboveWater(battle, alive);
-		const tiebreak = !battle.winnerSeatId && drownedTogether(battle, alive) ? 'drowned_together' : null;
+		battle.winnerSeatId = winnerSeatId
+			|| (alive.length === 1 ? alive[0].seatId : lastKingAboveWater(battle, alive));
+		const tiebreak = decidedBy
+			|| (!battle.winnerSeatId && drownedTogether(battle, alive) ? 'drowned_together' : null);
 
 		const results = { ...battleResults(battle, now), reason };
 		if (tiebreak) results.tiebreak = tiebreak;
+		Object.assign(results, suddenDeathResults(battle));
+		// Kept on the record (saved with world.battles): a page asking after a
+		// restart still gets how it ended, not just the standings.
+		battle.outcome = outcomeFields(results);
 		const payload = { battle: publicState(battle), reason, results };
 		emitToSeatHumans(battle, 'battle_finished', payload);
 		// A player whose army a bot took over still sees this battle as
@@ -1175,7 +1401,9 @@ function createBattleManager({ gameManager, aiRunner, broadcaster, persistence, 
 				success: true,
 				status: 'finished',
 				battle: publicState(battle),
-				results: battleResults(battle, battle.finishedAt || now),
+				// (after a restart: how it ended comes from the record)
+				results: { ...battleResults(battle, battle.finishedAt || now), ...(battle.outcome || {}) },
+				...(battle.outcome && battle.outcome.reason ? { reason: battle.outcome.reason } : {}),
 			};
 		}
 		return { success: true, status: 'gone' };
@@ -1308,20 +1536,30 @@ function createBattleManager({ gameManager, aiRunner, broadcaster, persistence, 
 	 * battles restored from the world snapshot, and pause each v2 sea by
 	 * the downtime (`pauseSea`): without it the sea would catch up all at
 	 * once after a restart. v1 spiral battles keep their old behaviour.
+	 *
+	 * `maxPauseMs`: after a thaw, the most the sea may wait — the world's
+	 * own clock shift (downtime + hold) and a sea tick, so the sea never
+	 * waits less than the world's clocks moved (sea.PAUSE_MAX_MS otherwise).
 	 */
-	function init({ now = Date.now() } = {}) {
+	function init({ now = Date.now(), maxPauseMs = undefined } = {}) {
 		for (const battle of Object.values(battles())) {
 			if (!battle || battle.status !== 'active') continue;
-			if (hasSea(battle) && planOf(battle) && Number.isFinite(battle.seaSunkUntil)) {
-				const gap = now - battle.seaSunkUntil;
+			const seenAt = Number.isFinite(battle.seaSeenAt) ? battle.seaSeenAt : battle.seaSunkUntil;
+			if (hasSea(battle) && planOf(battle) && Number.isFinite(seenAt)) {
+				const gap = now - seenAt;
 				if (gap > SEA_PAUSE_MIN_GAP_MS) {
-					const paused = pauseSea(battle, gap);
+					const paused = pauseSea(battle, gap, { maxMs: maxPauseMs });
+					// Sudden death's clock waits with the sea.
+					if (paused > 0) suddenDeath.shiftClock(battle, paused);
 					if (paused > 0) {
 						World.markDirty();
 						persistence.markDirty();
 						console.log(`[Battle] ${battle.code}: the sea waited out ${Math.round(paused / 1000)}s of downtime`);
 					}
 				}
+				// The sea's clock lines up with `now` again: a second boot
+				// before any sea tick measures only its own downtime.
+				battle.seaSeenAt = now;
 			}
 			for (const seat of battle.seats) {
 				const record = World.getPlayer(seat.seatId);

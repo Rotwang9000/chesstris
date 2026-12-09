@@ -344,11 +344,16 @@ function buildMcpServer(bridge) {
 		inputSchema: {
 			seats: z.number().int().min(2).max(4).optional().describe('Total seats including you (default 2)'),
 			mode: z.enum(['quick', 'tide']).optional()
-				.describe('quick (default): the sea sweeps in from every side, ~6-8 min. tide: the tide rises band by band, ~20 min'),
+				.describe('quick (default): the sea sweeps in from every side, ~6-8 min, 10 pieces a side. '
+					+ 'tide: the tide rises band by band, ~20 min, the full 16 pieces a side'),
+			army: z.enum(['full', 'five', 'half']).optional()
+				.describe('Pieces per side, if not the mode\'s own: full (16), five (R N K Q B + 5 pawns, 10), '
+					+ 'half (R N K Q B + 3 pawns, 8)'),
 		},
-	}, async ({ seats, mode }) => jsonResult(await bridge.emitAck('battle_create', {
+	}, async ({ seats, mode, army }) => jsonResult(await bridge.emitAck('battle_create', {
 		seatCount: seats || 2,
 		mode: mode || 'quick',
+		...(army ? { army } : {}),
 	})));
 
 	server.registerTool('join_battle', {

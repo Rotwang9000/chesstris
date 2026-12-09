@@ -29,7 +29,7 @@ import {
 	deckSquare,
 	deckMove,
 } from '../viking/shipRulesClient.js';
-import { seaSinkAt, battlePlayRadius, playRadiusAt, isBattleRegionCell } from '../battle/battleRules.js';
+import { seaSinkAt, battlePlayRadius, playRadiusAt, isBattleRegionCell, seaTimeAt } from '../battle/battleRules.js';
 
 export { SHIP, SHIP_REJECTIONS };
 
@@ -144,7 +144,8 @@ export function shipEnv(gameState, now = shipServerNow(gameState)) {
 		getCell: (x, z) => cellItems(gameState, x, z),
 		isInsidePlayArea: (x, z) => !!(battle && battle.centre)
 			&& radialBand(battle.centre, x, z) <= radius,
-		isSunk: (x, z) => seaSinkAt(battle, x, z) <= now,
+		// (sudden death: the sea stands where it halted — server sea.seaClock)
+		isSunk: (x, z) => seaSinkAt(battle, x, z) <= seaTimeAt(battle?.sea, now),
 		hasPiece: (x, z) => {
 			if (!standing) {
 				standing = new Set();

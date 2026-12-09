@@ -158,6 +158,15 @@ describe('battleMode client', () => {
 		expect(document.getElementById('tetches-battle-dialog').textContent).toContain('Guesty');
 	});
 
+	test('the lobby says how many pieces each side starts with', async () => {
+		socketResponses.battle_state = { success: true, battle: lobbyBattle({ mode: 'quick', army: 'five', armySize: 10 }) };
+		await battleMode.showBattleDialog();
+		expect(document.getElementById('tetches-battle-dialog').textContent).toContain('Last king above water wins. 10 pieces each');
+		expect(battleMode.lobbyModeText({ mode: 'tide', army: 'full', armySize: 16 })).toMatch(/About 20 minutes\. 16 pieces each$/);
+		// A battle saved before armies: the full army.
+		expect(battleMode.lobbyModeText({ mode: 'quick' })).toMatch(/16 pieces each$/);
+	});
+
 	test('battle_started adopts the seat and starts the battle session (no world join)', () => {
 		emitServerEvent('battle_started', { battle: activeBattle() });
 
@@ -414,7 +423,7 @@ describe('battleMode client', () => {
 		// Quick is the default; Tide is the ~20 min game. No Classic:
 		// anything longer is the main game.
 		expect([...modeSelect.options].map(o => o.value)).toEqual(['quick', 'tide']);
-		expect([...modeSelect.options].map(o => o.textContent)).toEqual(['🌊 Quick · 6–8 min', '⚓ Tide · ~20 min']);
+		expect([...modeSelect.options].map(o => o.textContent)).toEqual(['🌊 Quick · 6–8 min · 10 pieces', '⚓ Tide · ~20 min · 16 pieces']);
 		expect(modeSelect.value).toBe('quick');
 		expect(dialog.textContent).toContain('Longer? Play the main game.');
 

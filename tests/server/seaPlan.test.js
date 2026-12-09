@@ -5,6 +5,7 @@
 
 const plan = require('../../server/battle/seaPlan');
 const { seatHomeZones, ringOuterRadius, playRadiusForSeats } = require('../../server/battle/geometry');
+const { armyLayout } = require('../../server/battle/army');
 
 const ORIGIN = { x: 0, z: 0 };
 
@@ -22,13 +23,19 @@ function arenaOffsets(outer) {
  * Where each seat's king starts, as ChessManager lays it out (checked
  * against a real BattleManager start in battleSea.test.js).
  */
-function kingSquares(seatCount) {
-	return seatHomeZones(ORIGIN, seatCount).map(zone => {
+function kingSquares(seatCount, army = 'full') {
+	const layout = armyLayout(army);
+	const kingColumn = layout.backRow.indexOf('KING');
+	return seatHomeZones(ORIGIN, seatCount, { longSide: layout.width }).map(zone => {
+		// Battles read the row in each seat's turning frame (west and
+		// south from the far end), so every king is the turn of north's.
+		const reversed = zone.orientation === 1 || zone.orientation === 2;
+		const col = reversed ? layout.width - 1 - kingColumn : kingColumn;
 		switch (zone.orientation) {
-			case 0: return { dx: zone.x + 4, dz: zone.z };
-			case 2: return { dx: zone.x + 4, dz: zone.z + 1 };
-			case 1: return { dx: zone.x, dz: zone.z + 4 };
-			default: return { dx: zone.x + 1, dz: zone.z + 4 };
+			case 0: return { dx: zone.x + col, dz: zone.z };
+			case 2: return { dx: zone.x + col, dz: zone.z + 1 };
+			case 1: return { dx: zone.x, dz: zone.z + col };
+			default: return { dx: zone.x + 1, dz: zone.z + col };
 		}
 	});
 }
@@ -55,12 +62,19 @@ describe('quick: one front per seat position', () => {
 		}
 	});
 
-	test.each([[2, 345600], [3, 340800], [4, 340800]])('%i seats: unmoved kings drown in the same ms (at %i ms)', (seats, at) => {
+	test.each([[2, 345600], [3, 342400], [4, 342400]])('%i seats: unmoved kings drown in the same ms (at %i ms)', (seats, at) => {
 		const outer = ringOuterRadius(playRadiusForSeats(seats));
 		const p = plan.buildPlan({ mode: 'fronts', seatCount: seats, outerBand: outer, startedAt: 0 });
 		const times = kingSquares(seats).map(k => plan.frontsSinkAt(p, k.dx, k.dz));
 		expect(new Set(times).size).toBe(1);
 		expect(times[0]).toBe(at);
+	});
+
+	test.each([['half', 2], ['half', 4], ['five', 2], ['five', 3]])('%s army, %i seats: unmoved kings drown together too', (army, seats) => {
+		const outer = ringOuterRadius(playRadiusForSeats(seats));
+		const p = plan.buildPlan({ mode: 'fronts', seatCount: seats, outerBand: outer, startedAt: 0 });
+		const times = kingSquares(seats, army).map(k => plan.frontsSinkAt(p, k.dx, k.dz));
+		expect(new Set(times).size).toBe(1);
 	});
 
 	test.each([[2, 16, 384800], [4, 18, 475200]])('%i seats: every cell sinks once, outer before inner, gone at %i', (seats, outer, end) => {

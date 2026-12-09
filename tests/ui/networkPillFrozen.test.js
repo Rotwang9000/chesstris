@@ -30,6 +30,9 @@ describe('network pill while the realm is frozen', () => {
 			expect(pill.style.display).toBe('none');
 			updateNetworkStatus('disconnected');
 			expect(pill.style.display).toBe('none');
+			// Back in the hold after the restart: still under the ice.
+			updateNetworkStatus('connected');
+			expect(pill.style.display).toBe('none');
 			gameState.frozen = false;
 			updateNetworkStatus('disconnected');
 			expect(pill.style.display).toBe('block');

@@ -4,11 +4,11 @@
  */
 
 const freeze = require('../../server/world/freeze');
-const { createFreezeShutdown, thawAfterRestart } = require('../../server/world/serverFreeze');
+const { createFreezeShutdown, thawAfterRestart, holdAfterThaw } = require('../../server/world/serverFreeze');
 const { createPowerUpManager } = require('../../server/game/PowerUpManager');
 const World = require('../../server/world/World');
 const { buildSnapshot } = require('../../server/persistence');
-const { thawWorld } = require('../../server/world/worldClock');
+const { thawWorld, THAW_HOLD_MS } = require('../../server/world/worldClock');
 const { createPauseService } = require('../../server/world/pause');
 const { createLineClearService } = require('../../server/game/LineClearService');
 const { createManagers, createGame, addPlayer } = require('./testHelpers');
@@ -203,15 +203,18 @@ describe('the frozen save', () => {
 			jest.setSystemTime(bootAt);
 			thawWorld(World.getWorld(), snapshot.frozenAt, { now: bootAt });
 
+			// As they stood at the freeze, once play resumes after the hold.
+			const resumeAt = bootAt + THAW_HOLD_MS;
 			const back = World.getPlayer('a');
-			expect(back.shelteredUntil - bootAt).toBe(30_000);
-			expect(World.getWorld().pendingChecks.a.deadlineAt - bootAt).toBe(12_000);
+			expect(back.shelteredUntil - resumeAt).toBe(30_000);
+			expect(World.getWorld().pendingChecks.a.deadlineAt - resumeAt).toBe(12_000);
 
 			const pauseService = createPauseService({});
 			expect(pauseService.rehydrate()).toEqual({ kept: ['a'], ended: [] });
 			expect(back.paused).toBe(true);
-			// 60 s of a 30 min pause used before the freeze: the rest runs on.
-			jest.advanceTimersByTime(30 * 60 * 1000 - 60_000 - 1000);
+			// 60 s of a 30 min pause used before the freeze: the rest runs
+			// on from the resume.
+			jest.advanceTimersByTime(30 * 60 * 1000 - 60_000 + THAW_HOLD_MS - 1000);
 			expect(back.pauseState.active).toBe(true);
 			jest.advanceTimersByTime(2000);
 			expect(back.pauseState.active).toBe(false);
@@ -298,7 +301,7 @@ describe('boot after a freeze: no pause is left on without its timer', () => {
 		expect(out.thaw.thawed).toBe(true);
 		expect(out.pausesKept).toEqual(['a']);
 		const p = World.getPlayer('a');
-		jest.advanceTimersByTime(25 * MIN - 1000);
+		jest.advanceTimersByTime(25 * MIN + THAW_HOLD_MS - 1000);
 		expect(p.paused).toBe(true);
 		jest.advanceTimersByTime(2000);
 		expect(p.paused).toBe(false);
@@ -318,12 +321,12 @@ describe('boot after a freeze: no pause is left on without its timer', () => {
 		expect(p.pauseState.usesRemaining).toBe(3);
 	});
 
-	test('the clock went backwards (nothing to shift): the pause is kept, with its timer', () => {
+	test('the clock went backwards (only the hold to shift): the pause is kept, with its timer', () => {
 		const snapshot = frozenWorldWithPause(5 * MIN);
 		const bootAt = frozenAt - 10_000;
 		jest.setSystemTime(bootAt);
 		const out = thawAfterRestart({ snapshot, World, pauseService: createPauseService({}), now: bootAt, log() {}, warn });
-		expect(out.thaw.thawed).toBe(false);
+		expect(out.thaw).toMatchObject({ gapMs: THAW_HOLD_MS, rawGapMs: 0 });
 		expect(out.pausesKept).toEqual(['a']);
 		const p = World.getPlayer('a');
 		expect(p.paused).toBe(true);
@@ -396,5 +399,147 @@ describe('a cascade in flight when the realm freezes', () => {
 			persistence: { markDirty() {} },
 		});
 		await expect(service.settleNow()).resolves.toBe(true);
+	});
+});
+
+describe('the hold after a thaw (a few seconds frozen, then play)', () => {
+	beforeEach(() => jest.useFakeTimers());
+	afterEach(() => jest.useRealTimers());
+
+	function boot(thaw, now = 2_000_000) {
+		const io = { emit: jest.fn() };
+		const startPlay = jest.fn();
+		const out = holdAfterThaw({ thaw, startPlay, io, now, log() {} });
+		return { io, startPlay, out };
+	}
+
+	test('frozen for the hold: actions refused, re-joins let in, then play and server_resume', () => {
+		const now = 2_000_000;
+		const { io, startPlay, out } = boot({ holdMs: THAW_HOLD_MS, resumeAt: now + THAW_HOLD_MS }, now);
+		expect(out).toEqual({ resumeAt: now + THAW_HOLD_MS, holdMs: THAW_HOLD_MS });
+		expect(freeze.isFrozen()).toBe(true);
+		expect(freeze.isHolding()).toBe(true);
+		expect(startPlay).not.toHaveBeenCalled();
+
+		const socket = fakeSocket();
+		freeze.attachFreezeGuard(socket);
+		const ack = jest.fn();
+		expect(socket.send(['chess_move', {}, ack])).toBe(false);
+		expect(ack).toHaveBeenCalledWith(expect.objectContaining({ error: 'frozen' }));
+		expect(socket.send(['tetromino_placed', {}, () => {}])).toBe(false);
+		for (const event of freeze.HOLD_ALLOWED_EVENTS) expect(socket.send([event, {}, () => {}])).toBe(true);
+
+		// A page arriving now is told how long is left.
+		expect(freeze.payload(now + 2000)).toMatchObject({ reason: 'thawing', resumeAt: now + THAW_HOLD_MS, resumeInMs: THAW_HOLD_MS - 2000 });
+
+		jest.advanceTimersByTime(THAW_HOLD_MS - 1);
+		expect(freeze.isFrozen()).toBe(true);
+		expect(io.emit).not.toHaveBeenCalled();
+		jest.advanceTimersByTime(1);
+		expect(freeze.isFrozen()).toBe(false);
+		expect(startPlay).toHaveBeenCalledTimes(1);
+		expect(io.emit).toHaveBeenCalledWith('server_resume', expect.objectContaining({ at: expect.any(Number) }));
+		expect(socket.send(['chess_move', {}, () => {}])).toBe(true);
+	});
+
+	test('no hold (not a freeze, over the cap, the thaw failed): play starts at once', () => {
+		for (const thaw of [null, { holdMs: 0, resumeAt: 1 }, undefined]) {
+			const { io, startPlay, out } = boot(thaw);
+			expect(out).toBeNull();
+			expect(startPlay).toHaveBeenCalledTimes(1);
+			expect(freeze.isFrozen()).toBe(false);
+			expect(io.emit).not.toHaveBeenCalled();
+		}
+	});
+
+	test('a restart during the hold takes over: no resume, no play', () => {
+		const now = 2_000_000;
+		const { io, startPlay } = boot({ holdMs: THAW_HOLD_MS, resumeAt: now + THAW_HOLD_MS }, now);
+		const p = freeze.enter({ reason: 'restart', now: now + 1000 });
+		expect(p).toEqual({ reason: 'restart', at: now + 1000, expectedMs: freeze.EXPECTED_RESTART_MS });
+		expect(freeze.isHolding()).toBe(false);
+		jest.advanceTimersByTime(THAW_HOLD_MS * 2);
+		expect(freeze.isFrozen()).toBe(true);
+		expect(startPlay).not.toHaveBeenCalled();
+		expect(io.emit).not.toHaveBeenCalled();
+		// …and the re-joins are refused again (the server is going).
+		const socket = fakeSocket();
+		freeze.attachFreezeGuard(socket);
+		expect(socket.send(['join_game', {}, () => {}])).toBe(false);
+	});
+
+	test('play failing to start still ends the hold', () => {
+		const now = 2_000_000;
+		const io = { emit: jest.fn() };
+		holdAfterThaw({ thaw: { holdMs: 10, resumeAt: now + 10 }, io, now, log() {}, startPlay: () => { throw new Error('boom'); } });
+		jest.advanceTimersByTime(10);
+		expect(freeze.isFrozen()).toBe(false);
+		expect(io.emit).toHaveBeenCalledWith('server_resume', expect.any(Object));
+	});
+});
+
+// Review 2026-12-09 of the hold.
+describe('the hold: review fixes', () => {
+	beforeEach(() => jest.useFakeTimers());
+	afterEach(() => jest.useRealTimers());
+
+	test('a restart during the hold saves the hold\'s end as the freeze (no double shift)', async () => {
+		const boot = 2_000_000;
+		holdAfterThaw({ thaw: { holdMs: THAW_HOLD_MS, resumeAt: boot + THAW_HOLD_MS }, startPlay() {}, now: boot, log() {} });
+		const t = deps({ now: () => boot + 1000 });
+		const done = createFreezeShutdown(t.d)('SIGINT');
+		await jest.advanceTimersByTimeAsync(50);
+		await done;
+		clearInterval(t.timer);
+		const save = t.order.find(e => e[0] === 'save');
+		expect(save[1]).toEqual({ frozenAt: boot + THAW_HOLD_MS });
+		// The online player's disconnect is stamped in the same frame.
+		expect(t.records.alice.lastDisconnectAt).toBe(boot + THAW_HOLD_MS);
+		// (pages are told a plain restart freeze, not the hold)
+		const told = t.order.find(e => e[1] === 'server_freeze');
+		expect(told[2]).toEqual({ reason: 'restart', at: boot + 1000, expectedMs: freeze.EXPECTED_RESTART_MS });
+	});
+
+	test('no hold: the freeze is simply now', async () => {
+		const t = deps();
+		const done = createFreezeShutdown(t.d)('SIGINT');
+		await jest.advanceTimersByTimeAsync(50);
+		await done;
+		clearInterval(t.timer);
+		expect(t.order.find(e => e[0] === 'save')[1]).toEqual({ frozenAt: 50_000 });
+	});
+
+	test('playNow: during the hold, play clocks start at the resume; otherwise now', () => {
+		expect(freeze.playNow(1000)).toBe(1000);
+		expect(freeze.holdResumeAt()).toBe(0);
+		freeze.enter({ reason: 'thawing', now: 1000, resumeAt: 6000 });
+		expect(freeze.playNow(2000)).toBe(6000);
+		expect(freeze.holdResumeAt()).toBe(6000);
+		expect(freeze.playNow(7000)).toBe(7000);
+		freeze.enter({ reason: 'restart', now: 3000 });   // a restart takes over
+		expect(freeze.playNow(3000)).toBe(3000);
+	});
+
+	test('a pause started just before the freeze runs its full time from the resume', () => {
+		const MIN = 60 * 1000;
+		const frozenAt = 1_000_000_000;
+		World.resetWorld();
+		const p = World.upsertPlayer('a', { name: 'A' });
+		// Paused 1 s before the freeze: less than the hold.
+		Object.assign(p, { paused: true, pauseState: { active: true, pausedAt: frozenAt - 1000, usesRemaining: 3, totalPausedMs: 0 } });
+		const snapshot = JSON.parse(JSON.stringify(buildSnapshot({ frozenAt })));
+		World.resetWorld();
+		World.restoreWorldFromSnapshot(snapshot.world);
+		const bootAt = frozenAt + 2000;
+		jest.setSystemTime(bootAt);
+		const out = thawAfterRestart({ snapshot, World, pauseService: createPauseService({}), now: bootAt, log() {}, warn() {} });
+		expect(out.pausesKept).toEqual(['a']);
+		const back = World.getPlayer('a');
+		// 30 min pause, 1 s used before the freeze: 29:59 left from the resume.
+		const resumeAt = bootAt + THAW_HOLD_MS;
+		jest.advanceTimersByTime(resumeAt - bootAt + 30 * MIN - 1000 - 50);
+		expect(back.paused).toBe(true);
+		jest.advanceTimersByTime(100);
+		expect(back.paused).toBe(false);
 	});
 });

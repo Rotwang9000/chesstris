@@ -99,6 +99,8 @@ describe('checkService', () => {
 		expect(opts.reason).toBe('captured');
 		// The king must die for real — no king-life respawn hook.
 		expect(opts.kingLifeService).toBeUndefined();
+		// …and it was the attacker's capture (battle sudden death counts it).
+		expect(opts.capturedBy).toEqual({ playerId: 'atk', pieceId: 'a1' });
 
 		expect(kingCaptureService.executeKingCapture).toHaveBeenCalledWith('atk', 'def');
 		expect(world.pendingChecks.def).toBeUndefined();

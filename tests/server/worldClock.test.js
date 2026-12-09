@@ -4,7 +4,7 @@
  */
 
 const {
-	thawGap, shiftWorldClocks, thawWorld, lastThaw, thawNotice, THAW_GAP_CAP_MS, THAW_NOTICE_MS,
+	thawGap, shiftWorldClocks, thawWorld, lastThaw, thawNotice, THAW_GAP_CAP_MS, THAW_NOTICE_MS, THAW_HOLD_MS,
 	PLAYER_FIELDS,
 } = require('../../server/world/worldClock');
 
@@ -122,7 +122,8 @@ describe('shiftWorldClocks: checks', () => {
 		const world = { ...emptyWorld(), pendingChecks: { d: check } };
 		const bootAt = frozenAt + 42000;
 		thawWorld(world, frozenAt, { now: bootAt });
-		expect(world.pendingChecks.d.deadlineAt - bootAt).toBe(15000);
+		// 15 s left once play resumes, after the hold.
+		expect(world.pendingChecks.d.deadlineAt - (bootAt + THAW_HOLD_MS)).toBe(15000);
 	});
 
 	test('a legacy single pendingCheck moves on too', () => {
@@ -240,9 +241,35 @@ describe('thawWorld', () => {
 		const lines = [];
 		const world = { ...emptyWorld(), players: { a: { lastActiveAt: T, shelteredUntil: T + 90000 } } };
 		const r = thawWorld(world, T, { now: T + 3500, log: l => lines.push(l) });
-		expect(r).toMatchObject({ thawed: true, gapMs: 3500, shifted: 2 });
-		expect(lines).toEqual(['[Freeze] thawed after 3.5s; shifted 2 timers']);
-		expect(lastThaw()).toMatchObject({ frozenAt: T, thawedAt: T + 3500, gapMs: 3500, overCap: false });
+		expect(r).toMatchObject({ thawed: true, gapMs: 3500 + THAW_HOLD_MS, rawGapMs: 3500, holdMs: THAW_HOLD_MS, shifted: 2 });
+		expect(lines).toEqual([`[Freeze] thawed after 3.5s; shifted 2 timers; resuming in ${(THAW_HOLD_MS / 1000).toFixed(1)}s`]);
+		expect(lastThaw()).toMatchObject({
+			frozenAt: T, thawedAt: T + 3500, resumeAt: T + 3500 + THAW_HOLD_MS, gapMs: 3500 + THAW_HOLD_MS, overCap: false,
+		});
+	});
+
+	test('the hold: clocks move by the downtime and the hold, so at the resume all is as at the freeze', () => {
+		expect(THAW_HOLD_MS).toBe(5500);
+		const frozenAt = T;
+		const world = { ...emptyWorld(), players: { a: { shelteredUntil: T + 60000 } } };
+		const bootAt = T + 9000;
+		const r = thawWorld(world, frozenAt, { now: bootAt });
+		expect(r.resumeAt).toBe(bootAt + THAW_HOLD_MS);
+		// 60 s of shelter left at the freeze, 60 s left at the resume.
+		expect(world.players.a.shelteredUntil - r.resumeAt).toBe(60000);
+	});
+
+	test('the clock went backwards: still a hold (and only the hold moves the clocks)', () => {
+		const world = { ...emptyWorld(), players: { a: { lastActiveAt: T } } };
+		const r = thawWorld(world, T, { now: T - 2000 });
+		expect(r).toMatchObject({ thawed: true, gapMs: THAW_HOLD_MS, holdMs: THAW_HOLD_MS });
+		expect(world.players.a.lastActiveAt).toBe(T + THAW_HOLD_MS);
+	});
+
+	test('holdMs 0: no hold (the shift is the downtime alone)', () => {
+		const world = { ...emptyWorld(), players: { a: { lastActiveAt: T } } };
+		const r = thawWorld(world, T, { now: T + 1000, holdMs: 0 });
+		expect(r).toMatchObject({ gapMs: 1000, holdMs: 0, resumeAt: T + 1000 });
 	});
 
 	test('over the cap: nothing moves, and it says so', () => {
@@ -250,6 +277,7 @@ describe('thawWorld', () => {
 		const world = { ...emptyWorld(), players: { a: { lastActiveAt: T } } };
 		const r = thawWorld(world, T, { now: T + THAW_GAP_CAP_MS + 60000, log: l => lines.push(l) });
 		expect(r.thawed).toBe(false);
+		expect(r.holdMs).toBe(0);        // simply resumes: no hold either
 		expect(world.players.a.lastActiveAt).toBe(T);
 		expect(lines[0]).toMatch(/over the 30 min cap.*simply resumes/);
 	});
@@ -257,7 +285,9 @@ describe('thawWorld', () => {
 	test('a save that was not a freeze: nothing at all', () => {
 		const lines = [];
 		const world = { ...emptyWorld(), players: { a: { lastActiveAt: T } } };
-		expect(thawWorld(world, undefined, { now: T + 5, log: l => lines.push(l) }).thawed).toBe(false);
+		const r = thawWorld(world, undefined, { now: T + 5, log: l => lines.push(l) });
+		expect(r.thawed).toBe(false);
+		expect(r.holdMs).toBe(0);
 		expect(lines).toEqual([]);
 		expect(world.players.a.lastActiveAt).toBe(T);
 	});
@@ -266,7 +296,11 @@ describe('thawWorld', () => {
 describe('thawNotice (server_thaw for reconnecting pages)', () => {
 	test("tells pages the gap for a while after the thaw, then stops", () => {
 		thawWorld({ ...emptyWorld() }, T, { now: T + 6000 });
-		expect(thawNotice(T + 6000 + 1000)).toEqual({ frozenAt: T, thawedAt: T + 6000, gapMs: 6000 });
+		const resumeAt = T + 6000 + THAW_HOLD_MS;
+		expect(thawNotice(T + 6000 + 1000)).toEqual({
+			frozenAt: T, thawedAt: T + 6000, gapMs: 6000 + THAW_HOLD_MS, resumeAt, resumeInMs: THAW_HOLD_MS - 1000,
+		});
+		expect(thawNotice(resumeAt + 1).resumeInMs).toBe(0);
 		expect(thawNotice(T + 6000 + THAW_NOTICE_MS + 1)).toBeNull();
 	});
 

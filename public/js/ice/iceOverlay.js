@@ -9,6 +9,13 @@
 
 export const ICE_BANNER_TEXT = '❄ The realm is frozen for a moment — back shortly';
 
+/** The banner during the hold after a restart (null: the plain banner). */
+export function iceCountdownText(seconds) {
+	if (seconds === null || seconds === undefined) return ICE_BANNER_TEXT;
+	const n = Math.max(0, Math.ceil(Number(seconds) || 0));
+	return n > 0 ? `❄ Thawing in ${n}…` : '❄ Thawing…';
+}
+
 const OVERLAY_ID = 'ice-frost';
 const BANNER_ID = 'ice-banner';
 const STYLE_ID = 'ice-frost-style';
@@ -83,6 +90,61 @@ const CSS = `
 }
 `;
 
+/**
+ * Top HUD items the banner never covers: the sea readout always (it is
+ * top centre, like the banner); the rest only where they reach into the
+ * banner's column (on a phone the Next panel and the Longship button do;
+ * on a wide screen they sit off to the side).
+ */
+const CLEAR_ALWAYS = ['#tetches-sea-hud'];
+const CLEAR_IN_COLUMN = ['#next-tetromino-display', '#turn-action-stack', '#longship-button',
+	'#hud-menu-toggle', '#audio-mute-toggle', '#activity-log-toggle', '.game-title'];
+/** The banner's usual place, as a share of the screen height. */
+const BANNER_TOP_SHARE = 0.16;
+/** Past this share of the screen it stops avoiding the side HUD (a squat screen). */
+const BANNER_TOP_MAX_SHARE = 0.5;
+
+/**
+ * Where the banner goes (CSS px from the top): its usual 16% down, or
+ * just under the top HUD that would otherwise sit behind it.
+ * @param {Document} [doc]
+ * @param {{left:number, right:number}} [column] the banner's span across
+ *   the screen (default: the middle third)
+ */
+export function iceBannerTop(doc = typeof document !== 'undefined' ? document : null, column = null) {
+	const win = doc && doc.defaultView;
+	const vh = (win && win.innerHeight) || 0;
+	const vw = (win && win.innerWidth) || 0;
+	const span = column || { left: vw / 3, right: (vw * 2) / 3 };
+	let top = Math.round(vh * BANNER_TOP_SHARE);
+	const rectOf = (sel) => {
+		const el = doc && doc.querySelector(sel);
+		if (!el || typeof el.getBoundingClientRect !== 'function') return null;
+		const r = el.getBoundingClientRect();
+		return r.height > 0 && r.bottom > 0 ? r : null;
+	};
+	for (const sel of CLEAR_ALWAYS) {
+		const r = rectOf(sel);
+		if (r) top = Math.max(top, Math.round(r.bottom + 10));
+	}
+	for (const sel of CLEAR_IN_COLUMN) {
+		const r = rectOf(sel);
+		if (!r || r.right <= span.left || r.left >= span.right) continue;
+		const below = Math.round(r.bottom + 10);
+		if (below <= vh * BANNER_TOP_MAX_SHARE) top = Math.max(top, below);
+	}
+	return top;
+}
+
+function placeBanner(doc, banner) {
+	try {
+		// (its own span across the screen; centred, so only its width matters)
+		const r = banner.getBoundingClientRect();
+		const column = r && r.width > 0 ? { left: r.left, right: r.right } : null;
+		banner.style.top = `${iceBannerTop(doc, column)}px`;
+	} catch (_e) { /* no layout */ }
+}
+
 function ensureStyle(doc) {
 	if (doc.getElementById(STYLE_ID)) return;
 	const style = doc.createElement('style');
@@ -127,6 +189,7 @@ export function createIceOverlay(doc = typeof document !== 'undefined' ? documen
 			banner.textContent = ICE_BANNER_TEXT;
 			doc.body.appendChild(frost);
 			doc.body.appendChild(banner);
+			placeBanner(doc, banner);
 			// (next frame, so the fade-in runs)
 			const on = () => { frost.classList.add('ice-on'); banner.classList.add('ice-on'); };
 			if (typeof requestAnimationFrame === 'function') requestAnimationFrame(on); else on();
@@ -140,6 +203,22 @@ export function createIceOverlay(doc = typeof document !== 'undefined' ? documen
 			if (banner) { banner.classList.remove('ice-on'); banner.classList.add('ice-thawing'); }
 			if (removeTimer) clearTimeout(removeTimer);
 			removeTimer = setTimeout(remove, ms);
+		},
+		/**
+		 * The hold after a restart: `seconds` left ("❄ Thawing in 3…"),
+		 * 0 for "❄ Thawing…", null for the plain frozen banner.
+		 */
+		setCountdown(seconds) {
+			if (!doc) return;
+			const banner = doc.getElementById(BANNER_ID);
+			if (!banner) return;
+			const text = iceCountdownText(seconds);
+			// (an aria-live region: written only when the words change, so a
+			// screen reader says each second once, not four times)
+			if (banner.textContent === text) return;
+			banner.textContent = text;
+			// (the sea readout may have come or moved since the frost went on)
+			placeBanner(doc, banner);
 		},
 		remove,
 		isShown() { return !!(doc && doc.getElementById(OVERLAY_ID)); },

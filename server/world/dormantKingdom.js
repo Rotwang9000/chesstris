@@ -23,6 +23,7 @@ const { getLatestPlayerActionAt } = require('../utils/cooldowns');
 const { findHomeZonePosition } = require('../game/GameUtilities');
 const pieces = require('../game/pieces');
 const captureShield = require('./captureShield');
+const freeze = require('./freeze');
 const { KING_INITIAL_LIVES } = require('../king/kingLives');
 
 /** One day without a placement or chess move → stow. */
@@ -274,10 +275,12 @@ function createDormantKingdomService({ gameManager, broadcaster, persistence, in
 	function restorePlayer(playerId, mode, playerName) {
 		const result = restoreKingdom(playerId, mode, playerName);
 		if (result && result.success) {
-			const until = captureShield.shelter(World.getWorld(), playerId, captureShield.SHIELD.NEW_KINGDOM_MS);
+			// (during the hold after a restart, from when play resumes)
+			const playAt = freeze.playNow();
+			const until = captureShield.shelter(World.getWorld(), playerId, captureShield.SHIELD.NEW_KINGDOM_MS, playAt);
 			// (a kingdom started afresh is a young one; a relocated army is not)
-			if (mode === 'fresh' || result.relocateFallback) startAfresh(World.getWorld(), playerId);
-			result.shelteredMs = until ? Math.max(0, until - Date.now()) : 0;
+			if (mode === 'fresh' || result.relocateFallback) startAfresh(World.getWorld(), playerId, playAt);
+			result.shelteredMs = until ? Math.max(0, until - playAt) : 0;
 		}
 		return result;
 	}
@@ -288,8 +291,8 @@ function createDormantKingdomService({ gameManager, broadcaster, persistence, in
 	 * record kept the lives it had left, and attackers that had spent
 	 * their warnings on the old king took the new one unwarned).
 	 */
-	function startAfresh(world, playerId) {
-		captureShield.founded(world, playerId);
+	function startAfresh(world, playerId, now = Date.now()) {
+		captureShield.founded(world, playerId, now);
 		const record = world && world.players ? world.players[playerId] : null;
 		if (record) record.kingLives = KING_INITIAL_LIVES;
 		for (const piece of (world && world.chessPieces) || []) {

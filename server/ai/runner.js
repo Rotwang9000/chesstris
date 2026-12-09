@@ -140,6 +140,15 @@ function createAiRunner({
 			return;
 		}
 
+		// Sudden death: a capture of a rival wins the battle outright, and
+		// the sea is halted — take it before sailing or building.
+		if (isBattleSeat && typeof aiActions.hasSuddenDeathCapture === 'function'
+			&& aiActions.hasSuddenDeathCapture(computerId)
+			&& aiActions.performStrategicChessMove(computerId, kingCaptureService, checkService)) {
+			computerPlayer.aiStuckTicks = 0;
+			return;
+		}
+
 		// Viking battles and world longships: captain the ships first
 		// (flee the sea, raid legs, pick up raiders, bring an empty ship
 		// home). Like a human's, a sail is the bot's chess move: after one

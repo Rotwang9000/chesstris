@@ -10,6 +10,7 @@ const { isWorldAdminAllowed } = require('../security/adminGate');
 const funnel = require('../observability/funnel');
 const Sessions = require('../world/Sessions');
 const captureShield = require('../world/captureShield');
+const freeze = require('../world/freeze');
 
 function registerJoinHandlers(socket, ctx) {
 	const {
@@ -100,12 +101,15 @@ function registerJoinHandlers(socket, ctx) {
 			// online (a reload, a second tab or a repeated join_game
 			// doesn't renew it), from the saved disconnect time so a
 			// restart doesn't hand it to everyone.
+			// During the hold after a restart these clocks start when play
+			// resumes, not while the realm is still frozen (freeze.playNow).
 			const cameOnline = Sessions.takeCameOnline(playerId);
-			if (isFirstWorldEntry) captureShield.founded(World.getWorld(), playerId);
+			const playAt = freeze.playNow();
+			if (isFirstWorldEntry) captureShield.founded(World.getWorld(), playerId, playAt);
 			const shelteredUntil = isFirstWorldEntry
-				? captureShield.shelter(World.getWorld(), playerId, captureShield.SHIELD.NEW_KINGDOM_MS)
-				: (cameOnline && captureShield.awayLongEnough(player)
-					? captureShield.shelter(World.getWorld(), playerId, captureShield.SHIELD.RETURN_MS)
+				? captureShield.shelter(World.getWorld(), playerId, captureShield.SHIELD.NEW_KINGDOM_MS, playAt)
+				: (cameOnline && captureShield.awayLongEnough(player, playAt)
+					? captureShield.shelter(World.getWorld(), playerId, captureShield.SHIELD.RETURN_MS, playAt)
 					: 0);
 
 			socket.join(worldId);
@@ -161,7 +165,8 @@ function registerJoinHandlers(socket, ctx) {
 					playerName: player.name,
 					gameState: broadcaster.buildGameStatePayload(),
 					players: playersList,
-					shelteredMs: shelteredUntil ? Math.max(0, shelteredUntil - Date.now()) : 0,
+					// (the page holds its countdown while iced: the hold is not in it)
+					shelteredMs: shelteredUntil ? Math.max(0, shelteredUntil - playAt) : 0,
 					timestamp: Date.now(),
 				});
 			}
