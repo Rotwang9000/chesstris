@@ -35,6 +35,7 @@ const { createBoatManager } = require('./world/boats');
 const advertisersRouter = require('../routes/advertisers');
 const { isBattleRegionCell } = require('./battle/geometry');
 const { createServices, startServiceTimers } = require('./services');
+const { createFreezeShutdown, thawAfterRestart } = require('./world/serverFreeze');
 
 const { createApp } = require('./app');
 
@@ -151,8 +152,7 @@ function bootstrap({ projectRoot = process.cwd() } = {}) {
 	const {
 		gameManager, aiRunner, lifecycleService, ghostPlayerSweep, dormantKingdom,
 		integrityService, checkService, missingKingSweep, battleManager,
-		handleConnection, kingDuelService, homeZoneDegradation, loneKingSweep,
-		powerUpManager, pauseService,
+		handleConnection, pauseService,
 	} = services;
 
 	// ── World restore ──────────────────────────────────────────────────────
@@ -167,6 +167,15 @@ function bootstrap({ projectRoot = process.cwd() } = {}) {
 	} else {
 		lifecycleService.applyWorldSettings({});
 	}
+
+	// A world saved frozen for a restart (world/freeze.js) thaws: every
+	// play clock moves on by the time the server was down, so the game
+	// resumes where it stopped. Must come before anything below reads a
+	// clock (ghost sweep, dormancy, check deadlines, battle sweeps). The
+	// battle sea pauses itself (worldClock.lastThaw()).
+	// Every pause running at the freeze is settled here too, thawed or
+	// not (serverFreeze.thawAfterRestart).
+	thawAfterRestart({ snapshot, World, pauseService, persistence });
 
 	// Eagerly reap any persisted-yet-dead players right at boot so the
 	// first joiner doesn't get pushed miles away by a corpse the
@@ -248,27 +257,16 @@ function bootstrap({ projectRoot = process.cwd() } = {}) {
 	const timers = startServiceTimers(services);
 	persistence.startAutoSave();
 
-	// ── Graceful shutdown ─────────────────────────────────────────────────
-	function shutdown(signal) {
-		console.log(`\n[Shutdown] Received ${signal}, saving world...`);
-		for (const t of timers) clearInterval(t);
-		aiRunner.stopAll();
-		persistence.stopAutoSave();
-		persistence.saveWorldSync();
-		Disconnects.clearAll();
-		kingDuelService.reset();
-		homeZoneDegradation.reset();
-		loneKingSweep.reset();
-		ghostPlayerSweep.reset();
-		powerUpManager.reset();
-		pauseService.shutdown();
-		boatManager.stop();
-		Sessions.clearAll && Sessions.clearAll();
-		process.exit(0);
-	}
+	// ── Graceful shutdown: freeze, tell the pages, save, exit ───────────
+	// (world/serverFreeze.js; fits inside PM2's kill_timeout in
+	// ecosystem.config.cjs). `process.on`, not `once`: a second signal
+	// must not fall through to Node's default and kill the save.
+	const shutdown = createFreezeShutdown({
+		io, timers, services, persistence, boatManager, Sessions, Disconnects, World,
+	});
 
-	process.once('SIGINT', () => shutdown('SIGINT'));
-	process.once('SIGTERM', () => shutdown('SIGTERM'));
+	process.on('SIGINT', () => { shutdown('SIGINT'); });
+	process.on('SIGTERM', () => { shutdown('SIGTERM'); });
 
 	return { app, server, io, shutdown };
 }

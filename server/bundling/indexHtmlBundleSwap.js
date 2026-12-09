@@ -15,12 +15,21 @@
  * works in dev (unbundled) and prod (bundled).
  *
  * It also serves an `index.html` no-cache header so a redeploy
- * always picks up new bundles (the bundle itself is content-hashed
- * via mtime + `Cache-Control: immutable` further upstream in nginx).
+ * always picks up new bundles (the bundle URL carries `?v=<version>`
+ * and nginx serves it `Cache-Control: immutable`).
+ *
+ * The version is a hash of the bundles' CONTENT, not their mtime:
+ * scripts/deploy.sh rebuilds and rsyncs with --no-times, so every
+ * deploy gives the files a fresh mtime even when nothing in them
+ * changed. A version that changed on every deploy would make every
+ * page frozen for the restart reload for a "new build" instead of
+ * thawing in place (public/js/ice). The hash is cached by size+mtime,
+ * so the file is only read again when it was rewritten.
  */
 
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
 
 const ENTRY_TAG = '<script type="module" src="js/main-enhanced.js"></script>';
 const BUNDLE_HREF = 'dist/app.bundle.js';
@@ -41,6 +50,24 @@ function buildVikingPreloadTag(version) {
 	return '<script>(function(){try{if(document.documentElement.dataset.edition!==\'viking\')return;'
 		+ "var l=document.createElement('link');l.rel='preload';l.as='script';"
 		+ `l.href=${JSON.stringify(href)};document.head.appendChild(l);}catch(e){}})();</script>`;
+}
+
+/**
+ * The build's version: the first 12 hex chars of a sha1 over the app
+ * bundle and, when there is one, the Viking chunk (it shares the
+ * `?v=`, so a change to it alone must change the version too).
+ * @param {string[]} files existing bundle files, app bundle first
+ * @returns {string}
+ */
+function hashBundles(files) {
+	const h = crypto.createHash('sha1');
+	for (const file of files) {
+		h.update(path.basename(file));
+		h.update('\0');
+		h.update(fs.readFileSync(file));
+		h.update('\0');
+	}
+	return h.digest('hex').slice(0, 12);
 }
 
 function buildBundleScriptTag(version) {
@@ -83,17 +110,34 @@ function createIndexHtmlBundleSwap({ projectRoot, preferBundle } = {}) {
 
 	let bundleExists = false;
 	let bundleVersion = '';
+	let versionKey = '';
 	let cachedHtml = null;
 	let cachedAt = 0;
 
+	function statOrNull(file) {
+		try { return fs.statSync(file); } catch (_e) { return null; }
+	}
+
 	function refreshBundleStatus() {
-		try {
-			const stat = fs.statSync(bundlePath);
-			bundleExists = stat.size > 0;
-			bundleVersion = String(Math.floor(stat.mtimeMs));
-		} catch (_e) {
+		const stat = statOrNull(bundlePath);
+		if (!stat || !(stat.size > 0)) {
 			bundleExists = false;
 			bundleVersion = '';
+			versionKey = '';
+			return;
+		}
+		bundleExists = true;
+		const viking = statOrNull(vikingPath);
+		// Re-hash only when a file was rewritten (or appeared / went).
+		const key = `${stat.size}:${stat.mtimeMs}|${viking ? `${viking.size}:${viking.mtimeMs}` : '-'}`;
+		if (key === versionKey && bundleVersion) return;
+		try {
+			bundleVersion = hashBundles(viking ? [bundlePath, vikingPath] : [bundlePath]);
+			versionKey = key;
+		} catch (_e) {
+			// (mid-rewrite: fall back to the mtime, and hash next time)
+			bundleVersion = String(Math.floor(stat.mtimeMs));
+			versionKey = '';
 		}
 	}
 
@@ -142,7 +186,7 @@ function createIndexHtmlBundleSwap({ projectRoot, preferBundle } = {}) {
 	const bundleStatus = () => {
 		if (!bundleExists) return 'unbundled (no app.bundle.js)';
 		return bundlePreferred
-			? `bundled (mtime ${bundleVersion})`
+			? `bundled (version ${bundleVersion})`
 			: `unbundled (bundle present but dev mode serves source modules)`;
 	};
 

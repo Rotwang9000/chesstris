@@ -217,7 +217,7 @@ describe('Tide battles', () => {
 });
 
 describe('downtime pause', () => {
-	test('a restart pauses a v2 sea by the downtime (capped at 15 min) and bumps the rev', () => {
+	test('a restart pauses a v2 sea by the downtime (capped at 30 min, like the world thaw) and bumps the rev', () => {
 		const battle = startTide();
 		const t = battle.startedAt + 200000;
 		manager.seaTick({ now: t });
@@ -231,9 +231,9 @@ describe('downtime pause', () => {
 		expect(flood(battle, 1)).toBe(floodBefore + 60000);
 		expect(battle.tide.holds).toEqual([0]);
 
-		// A long outage pauses at most 15 min.
+		// A long outage pauses at most 30 min.
 		restarted.init({ now: battle.seaSunkUntil + 60 * 60 * 1000 });
-		expect(battle.seaPlan.offsetMs).toBe(60000 + 15 * 60 * 1000);
+		expect(battle.seaPlan.offsetMs).toBe(60000 + 30 * 60 * 1000);
 		expect(battle.seaRev).toBe(rev + 2);
 	});
 

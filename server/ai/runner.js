@@ -16,6 +16,7 @@
 const { randomUUID: uuidv4 } = require('crypto');
 
 const World = require('../world/World');
+const freeze = require('../world/freeze');
 const { checkForDefender } = require('../king/pendingChecks');
 const { validatePlayerName } = require('../utils/validation');
 const pieces = require('../game/pieces');
@@ -73,6 +74,8 @@ function createAiRunner({
 		stopAiPlayer(playerId);
 
 		const interval = setInterval(() => {
+			// A server freezing for a restart: nothing moves (world/freeze.js).
+			if (freeze.isFrozen()) return;
 			const player = World.getPlayer(playerId);
 			if (!player) {
 				stopAiPlayer(playerId);

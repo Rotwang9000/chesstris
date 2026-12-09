@@ -410,6 +410,14 @@ function processPlaceTetromino() {
 					return;
 				}
 
+				// The server is freezing for a restart (server/world/freeze.js):
+				// the piece stays where it is, untouched, and the ice banner
+				// says why; it can be dropped again after the thaw.
+				if (response.reason === 'frozen' || response.error === 'frozen') {
+					console.log('Placement held: the realm is frozen for a restart.');
+					return;
+				}
+
 				// Lost connection, not a refusal: no explosion for something
 				// the player didn't do wrong. The reconnect re-syncs the deal
 				// and the board (utils/reconnectRecovery.js). Only a reply

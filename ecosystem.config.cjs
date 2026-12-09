@@ -25,6 +25,11 @@ module.exports = {
 			autorestart: true,
 			watch: false,
 			max_memory_restart: '512M',
+			// A restart freezes the realm first (server/world/serverFreeze.js:
+			// refuse actions, tell the pages, save frozen, exit — ~0.5-2 s,
+			// 6 s at the very worst). PM2's 1.6 s default could SIGKILL it
+			// mid-save.
+			kill_timeout: 8000,
 			error_file: '/var/www/tetches.staging/logs/err.log',
 			out_file: '/var/www/tetches.staging/logs/out.log',
 			merge_logs: true,
@@ -52,6 +57,8 @@ module.exports = {
 			autorestart: true,
 			watch: false,
 			max_memory_restart: '1G',
+			// Room for the restart freeze (see tetches-staging above).
+			kill_timeout: 8000,
 			error_file: '/var/www/tetches.live/logs/err.log',
 			out_file: '/var/www/tetches.live/logs/out.log',
 			merge_logs: true,

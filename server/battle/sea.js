@@ -47,7 +47,8 @@ function currentTimeScale() {
 const TIME_SCALE = currentTimeScale();
 
 /** Downtime pauses the sea by at most this much per restart. */
-const PAUSE_MAX_MS = 15 * 60 * 1000;
+// Same cap as the world thaw (server/world/worldClock.js THAW_GAP_CAP_MS).
+const PAUSE_MAX_MS = 30 * 60 * 1000;
 
 const SEA = Object.freeze({
 	/** Calm before the sea starts moving. */
@@ -259,7 +260,7 @@ function playRadiusAt(battle, now = Date.now()) {
 
 /**
  * Hold the sea still for `gapMs` (a server restart): later sink times
- * move by the gap, capped at 15 min, so the sea does not catch up all at
+ * move by the gap, capped at 30 min, so the sea does not catch up all at
  * once when the battle resumes. v2 plans only; a v1 spiral battle is
  * left alone. Holds (and their 300 s cap) are untouched. Bumps `seaRev`.
  *

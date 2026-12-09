@@ -30,6 +30,17 @@ export function avoidRect() {
 
 let _avoidExtra = null;
 
+let _filter = null;
+
+/**
+ * A gate every toast passes first: `fn(message)` returns false to drop
+ * it. Set by the ice (js/ice/): while the realm is frozen for a server
+ * restart, the banner is the only word. Pass null to remove.
+ */
+export function setToastFilter(fn) {
+	_filter = typeof fn === 'function' ? fn : null;
+}
+
 /**
  * More screen boxes toasts keep clear of (Viking edition: the falling
  * tetromino). `fn` returns an array of `{left, top, right, bottom}`; pass
@@ -158,6 +169,11 @@ const TOAST_ICONS = { longship: true };
  */
 export function showToastMessage(message, optionsOrDuration, _since = Date.now()) {
 	message = scrubIds(message);
+	if (_filter) {
+		let allowed = true;
+		try { allowed = _filter(message, optionsOrDuration) !== false; } catch (_e) { allowed = true; }
+		if (!allowed) return;
+	}
 	// The same words already on screen: count it there instead of
 	// stacking another copy (a dropped connection or a run of refused
 	// drops used to bury the arena under identical toasts).

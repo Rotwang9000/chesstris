@@ -1111,6 +1111,12 @@ function handleChessMoveRejection({
 	animateChessPieceMove(piece, attemptedX, attemptedZ, originalX, originalZ, () => {
 		clearInFlightMove(gameState);
 	});
+	// The server is freezing for a restart (server/world/freeze.js): the
+	// ice banner says so, and the move can be made again after the thaw.
+	if (reason === 'frozen' || responseData?.error === 'frozen') {
+		keepChessMode();
+		return;
+	}
 	// Translate stable reason codes into friendly toasts so the user
 	// has some idea WHY a move was refused beyond the catch-all
 	// "Invalid chess move". The same reasons are also recorded in the
