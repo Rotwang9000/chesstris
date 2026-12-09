@@ -49,7 +49,7 @@ const crypto = require('crypto');
 const World = require('../world/World');
 const Sessions = require('../world/Sessions');
 const { generateGameKey } = require('../auth/gameKey');
-const { ARMIES, normaliseArmy, armyLayout } = require('./army');
+const { normaliseArmy, armyLayout, armySize, armyForNewBattle } = require('./army');
 const {
 	BATTLE,
 	arenaCentreForSlot,
@@ -238,6 +238,8 @@ function createBattleManager({ gameManager, aiRunner, broadcaster, persistence, 
 			// join, bot takeover and reconnect.
 			edition: battleEdition(battle),
 			army: normaliseArmy(battle.army),
+			armyChosen: !!battle.armyChosen,
+			armySize: armySize(battle.army),
 			sea: publicSea(battle),
 			isPublic: !!battle.isPublic,
 			startsInMs: battle.isPublic && battle.status === 'lobby'
@@ -317,7 +319,7 @@ function createBattleManager({ gameManager, aiRunner, broadcaster, persistence, 
 	 */
 	function createBattle({
 		hostId, hostName, seatCount = 2, botDifficulty = 'auto', mode = BATTLE_MODES.QUICK,
-		edition = EDITIONS.STANDARD, army = ARMIES.FULL,
+		edition = EDITIONS.STANDARD, army = null,
 	}) {
 		const seats = Number(seatCount);
 		if (!Number.isInteger(seats) || seats < BATTLE.MIN_SEATS || seats > BATTLE.MAX_SEATS) {
@@ -340,6 +342,7 @@ function createBattleManager({ gameManager, aiRunner, broadcaster, persistence, 
 		let guard = 0;
 		while (battleByCode(code) && guard++ < 20) code = generateGameKey();
 		const id = newBattleId();
+		const dealt = armyForNewBattle(normaliseBattleMode(mode), army);
 
 		const battle = {
 			id,
@@ -351,8 +354,11 @@ function createBattleManager({ gameManager, aiRunner, broadcaster, persistence, 
 			botDifficulty: normaliseBotDifficulty(botDifficulty),
 			mode: normaliseBattleMode(mode),
 			edition: normaliseEdition(edition),
-			// How many pieces each seat starts with (server/battle/army.js).
-			army: normaliseArmy(army),
+			// How many pieces each seat starts with (server/battle/army.js):
+			// the one asked for, else the mode's default. `armyChosen` lets
+			// a rematch keep a chosen army and otherwise follow the mode.
+			army: dealt.army,
+			armyChosen: dealt.chosen,
 			hostId: String(hostId),
 			createdAt: Date.now(),
 			startedAt: null,

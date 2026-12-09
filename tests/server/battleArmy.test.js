@@ -213,14 +213,38 @@ describe('a battle carries its army from creation to the arena', () => {
 		});
 	}
 
-	test('created battles normalise the army (default full) and publish it', () => {
+	test('new battles deal the mode\'s army: Quick five (10), Tide full (16)', () => {
 		const m = manager();
-		expect(m.createBattle({ hostId: 'host1', hostName: 'H' }).battle.army).toBe('full');
-		const half = m.createBattle({ hostId: 'host1', hostName: 'H', army: 'HALF' });
-		expect(half.battle.army).toBe('half');
-		const battle = m.getBattle(half.battle.id);
-		delete battle.army;   // a battle saved before armies existed
-		expect(m.publicState(battle).army).toBe('full');
+		const quick = m.createBattle({ hostId: 'host1', hostName: 'H', mode: 'quick' }).battle;
+		expect(quick).toMatchObject({ army: 'five', armySize: 10, armyChosen: false });
+		const tide = m.createBattle({ hostId: 'host1', hostName: 'H', mode: 'tide' }).battle;
+		expect(tide).toMatchObject({ army: 'full', armySize: 16, armyChosen: false });
+	});
+
+	test('a chosen army wins over the mode and is marked chosen; junk is ignored', () => {
+		const m = manager();
+		const half = m.createBattle({ hostId: 'host1', hostName: 'H', mode: 'tide', army: 'HALF' }).battle;
+		expect(half).toMatchObject({ army: 'half', armySize: 8, armyChosen: true });
+		const junk = m.createBattle({ hostId: 'host1', hostName: 'H', mode: 'quick', army: 'huge' }).battle;
+		expect(junk).toMatchObject({ army: 'five', armyChosen: false });
+	});
+
+	test('a battle saved before armies existed deals the full army', () => {
+		const m = manager();
+		const created = m.createBattle({ hostId: 'host1', hostName: 'H', mode: 'quick' });
+		const battle = m.getBattle(created.battle.id);
+		delete battle.army;
+		delete battle.armyChosen;
+		expect(m.publicState(battle)).toMatchObject({ army: 'full', armySize: 16, armyChosen: false });
+		m.startBattle({ battleId: battle.id, playerId: 'host1' });
+		expect(World.getWorld().chessPieces.filter(p => p.player === battle.seats[0].seatId)).toHaveLength(16);
+	});
+
+	test('quick match deals the Quick army', () => {
+		const m = manager();
+		const matched = m.quickMatch({ playerId: 'host1', playerName: 'H', edition: 'standard' });
+		expect(matched.success).toBe(true);
+		expect(matched.battle).toMatchObject({ mode: 'quick', army: 'five', armyChosen: false });
 	});
 
 	test.each([[ARMIES.FULL, 16], [ARMIES.HALF, 8], [ARMIES.FIVE, 10]])('%s: each seat is dealt %i pieces, Viking ships moored', (army, size) => {
@@ -235,5 +259,55 @@ describe('a battle carries its army from creation to the arena', () => {
 				.toBe(armyLayout(army).width);
 		}
 		expect(Object.keys(battle.fleet.known)).toHaveLength(3);
+	});
+});
+
+describe('bots play their opening with every army', () => {
+	const Sessions = require('../../server/world/Sessions');
+	const { createBattleManager } = require('../../server/battle/BattleManager');
+	const { createAiActions } = require('../../server/ai/actions');
+	const fx = require('./shipFixtures');
+
+	test.each([ARMIES.FULL, ARMIES.FIVE, ARMIES.HALF])('%s: a bot builds ground, then moves its pieces', (army) => {
+		World.resetWorld();
+		Sessions.clearAll();
+		jest.spyOn(Sessions, 'isOnline').mockReturnValue(true);
+		jest.spyOn(Sessions, 'emitToPlayerSockets').mockReturnValue(1);
+		World.getWorld().players.host1 = { id: 'host1', name: 'host1' };
+		const gameManager = { ...fx.managers(), activityLog: null };
+		const quiet = { broadcastGameUpdate: () => {} };
+		const m = createBattleManager({
+			gameManager,
+			aiRunner: { startAiPlayer: () => {}, stopAiPlayer: () => {} },
+			broadcaster: quiet,
+			persistence: { markDirty: () => {} },
+			lifecycleService: { removePlayerCompletely: id => World.removePlayer(id) },
+			io: { to: () => ({ emit: () => {} }) },
+		});
+		const ai = createAiActions({
+			io: { to: () => ({ emit: () => {} }) },
+			gameManager,
+			broadcaster: quiet,
+			integrityService: { runIslandIntegrityPass: () => {} },
+			spectatorRegistry: null,
+			lineClearService: { runCascade: () => Promise.resolve() },
+		});
+		const created = m.createBattle({ hostId: 'host1', hostName: 'H', army });
+		const battle = m.startBattle({ battleId: created.battle.id, playerId: 'host1' }).battle;
+		const bot = battle.seats.find(s => s.isAi).seatId;
+		const squares = () => World.getWorld().chessPieces
+			.filter(p => p.player === bot).map(p => `${p.position.x},${p.position.z}`).sort().join(' ');
+		const before = squares();
+
+		let placed = 0;
+		let moved = 0;
+		for (let turn = 0; turn < 8; turn++) {
+			if (ai.performStrategicTetrominoPlacement(bot)) placed++;
+			if (ai.performStrategicChessMove(bot, null, null)) moved++;
+		}
+		expect(placed).toBeGreaterThanOrEqual(2);
+		expect(moved).toBeGreaterThanOrEqual(1);
+		expect(squares()).not.toBe(before);
+		expect(World.getWorld().chessPieces.filter(p => p.player === bot)).toHaveLength(armySize(army));
 	});
 });
