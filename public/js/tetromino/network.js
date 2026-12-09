@@ -20,6 +20,7 @@ import { cleanupCurrentTetromino, cleanupGhostPiece } from './rendering.js';
 import { armSkipDropTimer } from '../skipChessButton.js';
 import { markKingdomProgress } from '../auth/saveReminder.js';
 import { applyServerPieces } from './dealer.js';
+import { CONNECTION_LOST_TEXT } from '../utils/reconnectRecovery.js';
 
 let _onPlacementFailure = null;
 
@@ -37,8 +38,9 @@ function showLocalPlacementEffect(tetrominoData, gameState) {
 async function ensureConnectedAndSend(serverData) {
 	if (!NetworkManager.isConnected()) {
 		console.log('Not connected to server. Attempting to reconnect...');
+		// (the same words as the disconnect notice, so the two show as one)
 		if (typeof showToastMessage === 'function') {
-			showToastMessage('Connection lost. Attempting to reconnect...');
+			showToastMessage(CONNECTION_LOST_TEXT);
 		}
 		const connected = await NetworkManager.ensureConnected(null, 5);
 		if (!connected) {
@@ -112,16 +114,20 @@ async function ensureConnectedAndSend(serverData) {
 		// network error — "No connected path to your king" contains
 		// 'connect'.
 		const answered = !!(error && error.details && error.reason !== 'network_error');
-		const isNetworkError = !answered && (error.message?.includes('connect')
+		const isNetworkError = !answered && (error?.reason === 'network_error'
+			|| error.message?.includes('connect')
 			|| error.message?.includes('network')
 			|| error.message?.includes('timeout')
 			|| !NetworkManager.isConnected());
 
 		if (isNetworkError) {
+			// The connection went with the drop in flight (or no reply
+			// came). Said once, in the reconnect notice's words; the
+			// snapshot after the reconnect shows whether it landed.
 			return {
 				success: false,
 				reason: 'network_error',
-				message: 'Network error during placement submission',
+				message: CONNECTION_LOST_TEXT,
 			};
 		}
 

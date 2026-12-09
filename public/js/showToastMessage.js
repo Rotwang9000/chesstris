@@ -158,6 +158,10 @@ const TOAST_ICONS = { longship: true };
  */
 export function showToastMessage(message, optionsOrDuration, _since = Date.now()) {
 	message = scrubIds(message);
+	// The same words already on screen: count it there instead of
+	// stacking another copy (a dropped connection or a run of refused
+	// drops used to bury the arena under identical toasts).
+	if (coalesceWithVisible(message, optionsOrDuration)) return;
 	// Viking edition, portrait phone: while a painting is up at full size
 	// (paintingCard sets the flag for its first ~2 s) toasts wait their
 	// turn instead of landing on top of it. Never set in the standard game.
@@ -265,6 +269,8 @@ export function showToastMessage(message, optionsOrDuration, _since = Date.now()
 
 	toast.textContent = message;
 	toast.dataset.shownAt = String(Date.now());
+	toast._message = message;
+	toast._repeats = 1;
 	// (asked again while it shows: a hint about the ship just chosen
 	// went on saying "tap a glowing tile to sail" after it had sailed)
 	if (typeof stillTrue === 'function') toast._stillTrue = stillTrue;
@@ -285,7 +291,13 @@ export function showToastMessage(message, optionsOrDuration, _since = Date.now()
 		toast.style.transform = 'translateY(0)';
 	}, 10);
 
-	setTimeout(() => {
+	scheduleToastHide(toast, duration);
+}
+
+function scheduleToastHide(toast, duration) {
+	clearTimeout(toast._hideTimer);
+	toast._hideTimer = setTimeout(() => {
+		toast.dataset.leaving = '1';
 		toast.style.opacity = '0';
 		toast.style.transform = 'translateY(-20px)';
 
@@ -295,6 +307,29 @@ export function showToastMessage(message, optionsOrDuration, _since = Date.now()
 			}
 		}, 300);
 	}, duration);
+}
+
+/**
+ * A toast with these exact words still showing (not on its way out)
+ * takes the repeat: it reads "… (×3)" and stays up for the new
+ * duration. Returns true when it did.
+ */
+function coalesceWithVisible(message, optionsOrDuration) {
+	if (typeof document === 'undefined' || typeof message !== 'string') return false;
+	const box = document.getElementById('toast-container');
+	if (!box) return false;
+	const same = Array.from(box.children).find(t => t._message === message && !t.dataset.leaving);
+	if (!same) return false;
+	const now = Date.now();
+	// (the same event announced twice at once is still one: not counted)
+	if (_recentMessages.some(r => r.msg === message && now - r.ts < DEDUP_WINDOW_MS)) return true;
+	same._repeats = (same._repeats || 1) + 1;
+	same.textContent = `${message} (×${same._repeats})`;
+	const { duration } = normaliseOptions(optionsOrDuration);
+	scheduleToastHide(same, duration);
+	_recentMessages = _recentMessages.filter(r => r.msg !== message);
+	_recentMessages.push({ msg: message, ts: now });
+	return true;
 }
 
 // The HUD along the bottom of the screen: the button strip and the

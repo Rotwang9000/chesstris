@@ -407,6 +407,15 @@ function processPlaceTetromino() {
 					return;
 				}
 
+				// Lost connection, not a refusal: no explosion for something
+				// the player didn't do wrong. The reconnect re-syncs the deal
+				// and the board (utils/reconnectRecovery.js).
+				if (response.reason === 'network_error') {
+					console.warn('Placement not confirmed (connection):', response.message);
+					processCleanup(response.message);
+					return;
+				}
+
 				const { rejectionMessage, rejectionEffect } = rejectionMessageForReason(response);
 				console.error('Server rejected placement:', response.reason || response.error || 'Unknown error');
 				processExplosion(originalX, originalZ, rejectionMessage, rejectionEffect);

@@ -43,7 +43,10 @@ import { flashCellsBeforeClear, showChessCaptureAnimation } from '../tetromino/a
 import {
 	liftAirbornePieces,
 	settleAirbornePieces,
+	clearAirbornePieces,
+	outcomesWithUnclaimedLanded,
 } from '../wingAnimations.js';
+import { noteConnectionLost, recoverAfterReconnect } from '../utils/reconnectRecovery.js';
 import { cancelSkipChessTimer, cancelSkipDropTimer } from '../skipChessButton.js';
 import { updateNextPieceHint } from '../tetromino/nextPiece.js';
 import { getChessPiecesGroup, getCamera } from '../gameContext.js';
@@ -266,8 +269,10 @@ function handleRowCleared(payload) {
 		// Even when the clear was triggered by someone else, settle our
 		// own airborne meshes — pieces on those cells need to land or
 		// fall regardless of who finished the line.
-		if (Array.isArray(payload?.settleOutcomes)) {
-			settleAirbornePieces(payload.settleOutcomes);
+		// (and a piece that took off for a line the server then didn't
+		// clear comes straight back down)
+		if (Array.isArray(payload?.settleOutcomes) || Array.isArray(payload?.airbornePieceIds)) {
+			settleAirbornePieces(outcomesWithUnclaimedLanded(payload.settleOutcomes, payload.airbornePieceIds));
 		}
 
 		if (!isLocalActor) return;
@@ -1269,15 +1274,27 @@ export function setupNetworkEvents(hooks = {}) {
 	// "Network: Disconnected" up beside "Reconnected!")
 	NetworkManager.on('disconnect', () => {
 		updateNetworkStatus('disconnected');
-		showToastMessage('Connection lost — reconnecting…', 4000);
+		// One notice per outage (utils/reconnectRecovery.js); the falling
+		// piece waits (gameLoop.js) rather than dropping into a refusal.
+		noteConnectionLost(gameState, { toast: showToastMessage });
 	});
 
 	NetworkManager.on('connect', () => {
 		if (!hadConnection) {
 			hadConnection = true;
+			gameState.connectionLost = false;
 		} else {
 			updateNetworkStatus('connected');
-			showToastMessage('Reconnected!', 2000);
+			// Drop what the dead connection left half-done; a battle asks
+			// for a full snapshot (its updates are deltas, and everything
+			// that changed while we were away — a whole server restart's
+			// worth — would otherwise never reach this page).
+			recoverAfterReconnect(gameState, {
+				toast: showToastMessage,
+				requestFullState: () => NetworkManager.requestFullState(),
+				clearInFlightMove,
+				clearAirbornePieces,
+			});
 			if (gameState.activeBattle) {
 				// Seated in a battle: the seat is the identity, and
 				// battleMode.js re-asserts its focus on 'connect'. A world

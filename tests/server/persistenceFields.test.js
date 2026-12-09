@@ -59,6 +59,18 @@ describe('persistence keeps per-player state', () => {
 		expect(captureShield.shieldVeto(world, 'raider', 'victim', now + captureShield.SHIELD.REPLY_MS)).toBeNull();
 	});
 
+	test('a real player\'s battle-seat stamp survives a restart', () => {
+		// Without it the boot ghost sweep reaped a guest mid-battle (no
+		// world pieces under the real id) and the battle was lost to them.
+		World.resetWorld();
+		const p = World.upsertPlayer('guest', { name: 'Guest' });
+		p.activeBattleId = 'b123';
+		const snapshot = JSON.parse(JSON.stringify(buildSnapshot()));
+		World.resetWorld();
+		World.restoreWorldFromSnapshot(snapshot.world);
+		expect(World.getPlayer('guest').activeBattleId).toBe('b123');
+	});
+
 	test('a player who never lost a life keeps the default', () => {
 		World.resetWorld();
 		World.upsertPlayer('bob', { name: 'Bob' });

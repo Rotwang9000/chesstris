@@ -158,6 +158,11 @@ export function reconnect(maxAttempts = 5) {
 	return networkManagerInstance.ensureConnected(null, maxAttempts);
 }
 
+/** Ask the server for one full state snapshot (after a reconnect). */
+export function requestFullState() {
+	return networkManagerInstance.requestFullState();
+}
+
 export function getSocket() {
 	return networkManagerInstance.getSocket();
 }

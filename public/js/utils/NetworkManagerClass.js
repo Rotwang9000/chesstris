@@ -34,6 +34,10 @@ const MAX_RECONNECT_INTERVAL_MS = 30000; // 30 seconds
 const API_BASE_URL = '/api'; // Default to same-origin API
 const SOCKET_URL = ''; // Empty string means connect to the same server
 const POLL_INTERVAL = 5000; // 5 seconds
+// A request whose reply never comes (the socket dropped with it in
+// flight, or the server restarted) fails after this long instead of
+// waiting for ever.
+export const ACK_TIMEOUT_MS = 15000;
 
 export default class NetworkManager {
 	constructor() {
@@ -816,7 +820,11 @@ export default class NetworkManager {
 		}
 		
 		return new Promise((resolve, reject) => {
+			const pending = this._trackPendingRequest(eventType, reject);
 			this.state.socket.emit(eventType, data, (response) => {
+				// Already failed (connection lost / no reply in time): a
+				// late answer must not settle it twice.
+				if (!pending.settle()) return;
 				if (response && response.error) {
 					console.error(`NetworkManager: Error sending message ${eventType}:`, response.error);
 					
@@ -872,6 +880,63 @@ export default class NetworkManager {
 				}
 			});
 		});
+	}
+
+	/**
+	 * Remember a request awaiting its reply. A socket that drops (or a
+	 * server that restarts) never answers it: the drop placement and
+	 * chess move then waited for ever, and their in-progress flags
+	 * (`isSubmittingTetrominoPlacement`, `processingMove`) refused every
+	 * later drop and move after the reconnect. It now fails on the
+	 * disconnect, or after ACK_TIMEOUT_MS, as a network error.
+	 * @private
+	 * @returns {{ settle: function(): boolean }} settle() is true the
+	 *   first time (the reply may be handled), false once failed.
+	 */
+	_trackPendingRequest(eventType, reject) {
+		if (!this._pendingRequests) this._pendingRequests = new Set();
+		const entry = { eventType, done: false, timer: null };
+		const finish = () => {
+			if (entry.done) return false;
+			entry.done = true;
+			clearTimeout(entry.timer);
+			this._pendingRequests.delete(entry);
+			return true;
+		};
+		entry.fail = (message) => {
+			if (!finish()) return;
+			reject({ message, reason: 'network_error', eventType });
+		};
+		entry.timer = setTimeout(() => entry.fail('No reply from the server (network timeout)'), ACK_TIMEOUT_MS);
+		this._pendingRequests.add(entry);
+		return { settle: finish };
+	}
+
+	/**
+	 * Fail every request still waiting for its reply (the connection
+	 * went: those replies will never come).
+	 * @private
+	 */
+	failPendingRequests(message = 'Connection lost (network)') {
+		if (!this._pendingRequests || this._pendingRequests.size === 0) return 0;
+		const entries = [...this._pendingRequests];
+		for (const entry of entries) entry.fail(message);
+		return entries.length;
+	}
+
+	/**
+	 * Ask the server for one full game-state snapshot (`game_update`
+	 * with `fullUpdate: true`, to this socket only). Updates are sent as
+	 * deltas against the previous broadcast, so after a reconnect —
+	 * above all one across a server restart — the client's board and
+	 * pieces lack whatever changed while it was away until it does.
+	 * @returns {boolean} whether the request went out
+	 */
+	requestFullState() {
+		const socket = this.state.socket;
+		if (!socket || !socket.connected || typeof socket.emit !== 'function') return false;
+		socket.emit('request_game_state', { playerId: this.getPlayerId() || 'me' });
+		return true;
 	}
 
 	/**
@@ -1162,6 +1227,8 @@ export default class NetworkManager {
 		console.warn('NetworkManager: Disconnected from server:', reason);
 
 		this.state.connectionStatus = 'disconnected';
+		// Replies in flight on the old socket will never arrive.
+		this.failPendingRequests();
 
 		this.emitEvent('disconnect', { reason });
 
