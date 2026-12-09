@@ -14,7 +14,7 @@ const IslandManager = require('../../server/game/IslandManager');
 const ChessManager = require('../../server/game/ChessManager');
 const { ARMIES, LAYOUTS, normaliseArmy, armyLayout, armySize } = require('../../server/battle/army');
 const {
-	seatHomeZones, zoneCells, isInsidePlayArea, playRadiusForSeats, cellDistance,
+	seatHomeZones, zoneCells, isInsidePlayArea, playRadiusForSeats, cellDistance, quarterTurns,
 } = require('../../server/battle/geometry');
 const ships = require('../../server/battle/ships');
 
@@ -51,7 +51,7 @@ function dealBattle(army, seatCount, { edition = 'viking' } = {}) {
 	for (const seat of battle.seats) {
 		world.players[seat.seatId] = { id: seat.seatId, name: seat.name, battleId: battle.id, color: '#888888' };
 		world.homeZones[seat.seatId] = zones[seat.index];
-		const pieces = chessManager.initializeChessPieces(world, seat.seatId, zones[seat.index], layout);
+		const pieces = chessManager.initializeChessPieces(world, seat.seatId, zones[seat.index], layout, { rotational: true });
 		world.chessPieces.push(...pieces);
 		bySeat[seat.seatId] = pieces;
 	}
@@ -147,6 +147,22 @@ describe.each([ARMIES.FULL, ARMIES.HALF, ARMIES.FIVE])('%s army', (army) => {
 		const king = pieces.find(p => p.type === 'KING');
 		expect(pieces.some(p => p.type === 'PAWN'
 			&& p.position.x === king.position.x + fwd.dx && p.position.z === king.position.z + fwd.dz)).toBe(true);
+	});
+
+	test.each([2, 3, 4])('%i seats: every army is the exact turn of the first about the centre', (seatCount) => {
+		// A fair arena (the sea fronts are turned copies too): turning
+		// seat 0's army by each seat's quarter turns gives that seat's
+		// army, piece for piece — not a mirror image.
+		const { bySeat, zones } = dealBattle(army, seatCount);
+		const squares = (pieces, turns) => pieces.map(p => {
+			const t = quarterTurns(p.position.x - CENTRE.x, p.position.z - CENTRE.z, turns);
+			return `${p.type}@${t.dx},${t.dz}`;
+		}).sort();
+		const north = bySeat.s0;
+		for (let k = 1; k < seatCount; k++) {
+			const turns = zones[k].orientation;   // quarter turns from north
+			expect(squares(bySeat[`s${k}`], 0)).toEqual(squares(north, turns));
+		}
 	});
 
 	test('two seats face each other straight across the centre', () => {

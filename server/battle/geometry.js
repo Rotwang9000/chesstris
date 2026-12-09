@@ -179,6 +179,18 @@ function ringCells(centre, playRadius = BATTLE.PLAY_RADIUS) {
 	return out;
 }
 
+/** (dx, dz) turned `turns` quarter turns: each one (dx, dz) → (dz, −dx). */
+function quarterTurns(dx, dz, turns) {
+	let x = dx;
+	let z = dz;
+	for (let i = 0; i < ((turns % 4) + 4) % 4; i++) {
+		const nx = z;
+		z = -x;
+		x = nx;
+	}
+	return { dx: x + 0, dz: z + 0 };
+}
+
 /**
  * Home zones for `seatCount` seats around `centre`, in seat order.
  * Returned zones are ready for `game.homeZones[seatId]` and
@@ -215,45 +227,44 @@ function seatHomeZones(centre, seatCount, { longSide = ZONE_LONG_SIDE } = {}) {
 	const frontOffset = isFan ? BATTLE.FAN_FRONT_OFFSET : BATTLE.FRONT_ROW_GAP / 2;
 	const tangent = isFan ? BATTLE.FAN_TANGENT_SHIFT : 0;
 	const long = Number.isInteger(longSide) && longSide > 0 ? longSide : ZONE_LONG_SIDE;
-	// Cells [centre - half, centre - half + long): odd widths sit exactly
-	// on the axis, the even 8 one cell to the low side as it always has.
 	const half = Math.floor(long / 2);
 
-	// Seat order: north, south, west, east. North/south first so a
-	// 2-seat battle is a pure face-off. Tangent shifts follow each
-	// seat's own left hand (a rotationally consistent pinwheel):
-	// N advances +z → left is +x; S advances −z → left is −x;
-	// W advances +x → left is −z; E advances −x → left is +z.
-	const zones = [
-		{ // North seat (−z side), advancing +z towards centre.
-			x: centre.x - half + tangent,
-			z: centre.z - frontOffset - 1,
-			width: long,
-			height: ZONE_SHORT_SIDE,
-			orientation: 0,
-		},
-		{ // South seat (+z side), advancing −z towards centre.
-			x: centre.x - half - tangent,
-			z: centre.z + frontOffset,
-			width: long,
-			height: ZONE_SHORT_SIDE,
-			orientation: 2,
-		},
-		{ // West seat (−x side), advancing +x towards centre.
-			x: centre.x - frontOffset - 1,
-			z: centre.z - half - tangent,
-			width: ZONE_SHORT_SIDE,
-			height: long,
-			orientation: 1,
-		},
-		{ // East seat (+x side), advancing −x towards centre.
-			x: centre.x + frontOffset,
-			z: centre.z - half + tangent,
-			width: ZONE_SHORT_SIDE,
-			height: long,
-			orientation: 3,
-		},
-	];
+	// The north zone, as offsets from the centre: cells
+	// [−half, long − half) across (odd widths sit exactly on the axis;
+	// the even 8 puts its king, column 4, on the centre file), shifted
+	// `tangent` to its own left (+x), two rows deep. In the fan an even
+	// zone moves one more cell: turned half way round it would otherwise
+	// share the centre column with the seat opposite, head-on.
+	const evenFanNudge = isFan && long % 2 === 0 ? 1 : 0;
+	const dx0 = -half + tangent + evenFanNudge;
+	const north = {
+		dx0, dx1: dx0 + long - 1,
+		dz0: -frontOffset - 1, dz1: -frontOffset,
+	};
+	// Every other seat is the north zone turned about the centre cell, so
+	// the arena is fair: a quarter turn (dx, dz) → (dz, −dx) takes north
+	// (advancing +z) to west (advancing +x), then south, then east, and
+	// (with army.js's rotational column order) every army is the exact
+	// turn of the first — the same pieces meet the same sea front at the
+	// same moment. Seat order: north, south, west, east (north/south first
+	// so a 2-seat battle is a face-off); `turns` is each seat's quarter
+	// turns from north, which is also its pawn orientation.
+	const SEAT_TURNS = [0, 2, 1, 3];
+	const zones = SEAT_TURNS.map((turns) => {
+		const corners = [[north.dx0, north.dz0], [north.dx1, north.dz1]]
+			.map(([dx, dz]) => quarterTurns(dx, dz, turns));
+		const xs = corners.map(c => c.dx);
+		const zs = corners.map(c => c.dz);
+		const x0 = Math.min(...xs);
+		const z0 = Math.min(...zs);
+		return {
+			x: centre.x + x0,
+			z: centre.z + z0,
+			width: Math.max(...xs) - x0 + 1,
+			height: Math.max(...zs) - z0 + 1,
+			orientation: turns,
+		};
+	});
 
 	return zones.slice(0, seatCount);
 }
@@ -285,5 +296,6 @@ module.exports = {
 	isBattleRegionCell,
 	ringCells,
 	seatHomeZones,
+	quarterTurns,
 	zoneCells,
 };

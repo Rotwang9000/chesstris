@@ -655,7 +655,7 @@ function createBattleManager({ gameManager, aiRunner, broadcaster, persistence, 
 			});
 
 			world.homeZones[seat.seatId] = zone;
-			const pieces = gameManager.chessManager.initializeChessPieces(world, seat.seatId, zone, layout);
+			const pieces = gameManager.chessManager.initializeChessPieces(world, seat.seatId, zone, layout, { rotational: true });
 			if (Array.isArray(pieces) && pieces.length > 0) {
 				world.chessPieces.push(...pieces);
 			}

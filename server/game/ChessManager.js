@@ -49,9 +49,14 @@ class ChessManager {
 	 * @param {Object} homeZone - The home zone coordinates
 	 * @param {Object} [layout] - battle army layout (server/battle/army.js);
 	 *   the full army when omitted (the world game always is)
+	 * @param {Object} [options]
+	 * @param {boolean} [options.rotational] battles: read the back row in
+	 *   the seat's own turning frame, so every army is the exact quarter
+	 *   turn of the north one about the arena centre (geometry.js
+	 *   seatHomeZones). The world keeps its old order (false).
 	 * @returns {Array} The initialized chess pieces
 	 */
-	initializeChessPieces(game, playerId, homeZone, layout = armyLayout(ARMIES.FULL)) {
+	initializeChessPieces(game, playerId, homeZone, layout = armyLayout(ARMIES.FULL), { rotational = false } = {}) {
 		const pieces = [];
 		const playerColor = game.players[playerId].color;
 		
@@ -65,8 +70,12 @@ class ChessManager {
 		//   1: pieces at x, pawns at x+1     3: pieces at x+1, pawns at x
 		const isHorizontal = homeZone.orientation === 0 || homeZone.orientation === 2;
 		const backFirst = homeZone.orientation === 0 || homeZone.orientation === 1;
-		const cellAt = (column, isBackRow) => {
+		// Turning north's +x a quarter at a time runs west's columns down −z
+		// and south's down −x: those two read the row from the far end.
+		const reversed = rotational && (homeZone.orientation === 1 || homeZone.orientation === 2);
+		const cellAt = (layoutColumn, isBackRow) => {
 			const depth = isBackRow === backFirst ? 0 : 1;
+			const column = reversed ? layout.width - 1 - layoutColumn : layoutColumn;
 			return isHorizontal
 				? { x: homeZone.x + column, z: homeZone.z + depth }
 				: { x: homeZone.x + depth, z: homeZone.z + column };
