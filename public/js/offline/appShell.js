@@ -34,8 +34,28 @@ export function isInstalledApp() {
 	}
 }
 
-/** Where to go for each mode, staying "the app" if we are one. */
+/** The live site, for the packaged phone app (which has no server of its own). */
+export const LIVE_SITE = 'https://tetches.com';
+
+/**
+ * The packaged phone app (scripts/build-app.js sets the flag): its pages
+ * come from the device, so "the server" means the live site.
+ */
+export function isPackagedApp() {
+	try {
+		return window.__TETCHES_OFFLINE__ === true;
+	} catch (_e) {
+		return false;
+	}
+}
+
+/**
+ * Where to go for each mode, staying "the app" if we are one. The
+ * packaged app sends online play to the live site, which the phone
+ * opens in its browser.
+ */
 export function onlineUrl() {
+	if (isPackagedApp()) return `${LIVE_SITE}/?play=battle`;
 	return `/?play=battle${isInstalledApp() ? '&app=1' : ''}`;
 }
 
@@ -52,6 +72,12 @@ export async function canReachServer(timeoutMs = 2500) {
 	const controller = typeof AbortController === 'function' ? new AbortController() : null;
 	const timer = setTimeout(() => controller?.abort(), timeoutMs);
 	try {
+		if (isPackagedApp()) {
+			// Another origin, which the server doesn't list for CORS: an
+			// opaque answer still proves the site is reachable.
+			await fetch(`${LIVE_SITE}/api/health`, { mode: 'no-cors', cache: 'no-store', signal: controller?.signal });
+			return true;
+		}
 		const res = await fetch('/api/health', { cache: 'no-store', signal: controller?.signal });
 		return res.ok;
 	} catch (_e) {
@@ -115,7 +141,7 @@ export function enableOfflineApp() {
 export function initAppShell() {
 	// The packaged phone app (scripts/build-app.js) ships every file
 	// locally; it needs no service worker.
-	if (window.__TETCHES_OFFLINE__ === true) return;
+	if (isPackagedApp()) return;
 	try {
 		if (isInstalledApp() || isOffline()) {
 			enableOfflineApp();

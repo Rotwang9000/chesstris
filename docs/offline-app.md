@@ -63,15 +63,49 @@ offline, the UI does the following:
 
 The world starts empty on each launch, and nothing is saved yet.
 
+## Android app (Capacitor)
+
+The Android project lives in `android/` (Capacitor 8: compile/target
+API 36, min API 24; app id `com.tetches.app`, which Play never lets
+change). It packages `app/www/`, so the app is offline battles against
+the computer. PLAY ONLINE pings `https://tetches.com/api/health` (a
+no-cors fetch; the route sends `Cross-Origin-Resource-Policy:
+cross-origin` for this) and opens tetches.com in the phone's browser.
+
+Toolchain, in `~/android` on the dev box (not system-wide): `jdk21/`
+(Temurin 21) and `sdk/` (platform 36, build-tools 36, platform-tools).
+Capacitor 9 needs Node 24, and the box runs Node 22 (as does the live
+server), so we stay on Capacitor 8 until that changes.
+
+```bash
+export JAVA_HOME=~/android/jdk21 ANDROID_HOME=~/android/sdk
+npm run build:android
+# → android/app/build/outputs/bundle/release/app-release.aab  (upload to Play)
+# → android/app/build/outputs/apk/release/app-release.apk     (sideload to test)
+```
+
+Release builds are signed with the Play **upload key**,
+`~/android/keys/tetches-upload.jks`, whose passwords are in
+`~/android/keys/keystore.properties` (or the file that
+`TETCHES_KEYSTORE_PROPS` names). Neither is in the repo; back them up.
+With Play App Signing, Google holds the real app-signing key, and a
+lost upload key can be reset through Play support.
+
+Raise `versionCode` (and `versionName`) in `android/app/build.gradle`
+for every upload. `scripts/android-icons.sh` regenerates the launcher
+icons and splash screens from `public/img/icon-512x512.png`.
+
+The box can't run the emulator (no KVM access), so check a build by
+sideloading the APK onto a phone, or by serving `app/www/` and opening it
+in a phone-sized browser window.
+
 ## Next steps
 
-1. **Android app (Capacitor).** This needs JDK 21 and the Android SDK
-   command-line tools. Capacitor wraps `app/www/`, and `npx cap add android`
-   then builds an APK or AAB.
-2. **Google Play.** An organisation developer account avoids the 12-tester
-   closed-testing rule.
-3. **Polish:**
+1. **Google Play.** An organisation developer account (D-U-N-S) avoids
+   the 12-tester closed-testing rule. The store listing needs a privacy
+   policy URL, the data-safety and content-rating forms, a 512 px icon, a
+   1024×500 feature graphic and phone screenshots.
+2. **Polish:**
    - stats or a win streak saved on the device;
-   - an app icon and splash screen;
    - pass-and-play;
    - pausing the engine when the app goes to the background.
