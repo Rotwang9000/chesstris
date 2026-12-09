@@ -218,7 +218,10 @@ function createPauseService({ io = null, broadcaster = null, persistence = null 
 			}
 			const budget = PAUSE_MAX_TOTAL_MS - (Number(state.totalPausedMs) || 0);
 			const cap = Math.min(PAUSE_AUTO_RESUME_MS, budget);
-			const left = cap - Math.max(0, nowMs() - (Number(state.pausedAt) || nowMs()));
+			// (no clamp: a pausedAt still ahead — inside the hold after a
+			// thaw, world/worldClock.js — adds the rest of the hold, so the
+			// pause runs its full time from the resume)
+			const left = cap - (nowMs() - (Number(state.pausedAt) || nowMs()));
 			if (left <= 0) {
 				resume(player.id, { reason: 'auto_timeout' });
 				ended.push(player.id);

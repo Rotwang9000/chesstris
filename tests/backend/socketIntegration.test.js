@@ -61,7 +61,11 @@ describe('socket golden path', () => {
 			env: {
 				...process.env,
 				NODE_ENV: 'test',
-				PORT: '0'
+				PORT: '0',
+				// The last run's SIGTERM saved the world frozen: this boot
+				// thaws it, and the hold after a thaw (a few seconds' ice,
+				// actions refused) is not what this test is about.
+				TETCHES_THAW_HOLD_MS: '0',
 			},
 			stdio: ['ignore', 'pipe', 'pipe']
 		});

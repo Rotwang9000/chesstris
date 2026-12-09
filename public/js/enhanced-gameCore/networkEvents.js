@@ -46,7 +46,7 @@ import {
 	clearAirbornePieces,
 	outcomesWithUnclaimedLanded,
 } from '../wingAnimations.js';
-import { noteConnectionLost, recoverAfterReconnect } from '../utils/reconnectRecovery.js';
+import { noteConnectionLost, recoverAfterReconnect, createDeferredBackToast } from '../utils/reconnectRecovery.js';
 import { ice } from '../ice/index.js';
 import { cancelSkipChessTimer, cancelSkipDropTimer } from '../skipChessButton.js';
 import { updateNextPieceHint } from '../tetromino/nextPiece.js';
@@ -913,6 +913,11 @@ export function setupNetworkEvents(hooks = {}) {
 		try { ice().noteServerThaw(payload); }
 		catch (err) { console.warn('server_thaw handler failed:', err); }
 	});
+	// …and the hold after it is over: play resumes (serverFreeze.holdAfterThaw).
+	NetworkManager.on('server_resume', () => {
+		try { ice().noteServerResume(); }
+		catch (err) { console.warn('server_resume handler failed:', err); }
+	});
 
 	NetworkManager.on('game_update', (payload) => {
 		const state = payload?.state || payload;
@@ -1287,6 +1292,14 @@ export function setupNetworkEvents(hooks = {}) {
 	}
 
 	let hadConnection = false;
+	// "Reconnected!" waits for the server's greeting: a server holding
+	// play after a restart says `server_freeze` before `player_id`
+	// (server/sockets/connection.js), and a page reconnecting into that
+	// hold turns to ice instead — no "Reconnected!" a moment before.
+	const backToast = createDeferredBackToast({
+		show: (message, duration) => { if (!ice().isIced()) showToastMessage(message, duration); },
+	});
+	NetworkManager.on('player_id', () => backToast.flush());
 
 	// (the pill under the title says the same as the toast: it kept
 	// "Network: Disconnected" up beside "Reconnected!")
@@ -1312,7 +1325,7 @@ export function setupNetworkEvents(hooks = {}) {
 			// that changed while we were away — a whole server restart's
 			// worth — would otherwise never reach this page).
 			recoverAfterReconnect(gameState, {
-				toast: ice().isIced() ? null : showToastMessage,
+				toast: ice().isIced() ? null : backToast.defer,
 				requestFullState: () => NetworkManager.requestFullState(),
 				clearInFlightMove,
 				clearAirbornePieces,

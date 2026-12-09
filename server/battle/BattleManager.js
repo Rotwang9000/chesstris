@@ -88,6 +88,7 @@ const pieces = require('../game/pieces');
 const { EDITIONS, normaliseEdition, battleEdition, isVikingBattle } = require('./edition');
 const ships = require('./ships');
 const shipRules = require('./shipRules');
+const freeze = require('../world/freeze');
 
 const LOBBY_TIMEOUT_MS = 15 * 60 * 1000;   // Unstarted battles evaporate.
 const ACTIVE_TIMEOUT_MS = 2 * 60 * 60 * 1000; // Hard cap on battle length.
@@ -449,7 +450,8 @@ function createBattleManager({ gameManager, aiRunner, broadcaster, persistence, 
 			record.connected = true;
 			if (playerName) record.name = `⚔ ${playerName}`;
 			delete record.strategy;
-			record.lastActiveAt = Date.now();
+			// (taken back during the hold after a restart: as of the resume)
+			record.lastActiveAt = freeze.playNow();
 		}
 		Sessions.setAlias(seat.seatId, String(playerId));
 		stampRealPlayer(playerId, battle.id);
@@ -1308,14 +1310,18 @@ function createBattleManager({ gameManager, aiRunner, broadcaster, persistence, 
 	 * battles restored from the world snapshot, and pause each v2 sea by
 	 * the downtime (`pauseSea`): without it the sea would catch up all at
 	 * once after a restart. v1 spiral battles keep their old behaviour.
+	 *
+	 * `maxPauseMs`: after a thaw, the most the sea may wait — the world's
+	 * own clock shift (downtime + hold) and a sea tick, so the sea never
+	 * waits less than the world's clocks moved (sea.PAUSE_MAX_MS otherwise).
 	 */
-	function init({ now = Date.now() } = {}) {
+	function init({ now = Date.now(), maxPauseMs = undefined } = {}) {
 		for (const battle of Object.values(battles())) {
 			if (!battle || battle.status !== 'active') continue;
 			if (hasSea(battle) && planOf(battle) && Number.isFinite(battle.seaSunkUntil)) {
 				const gap = now - battle.seaSunkUntil;
 				if (gap > SEA_PAUSE_MIN_GAP_MS) {
-					const paused = pauseSea(battle, gap);
+					const paused = pauseSea(battle, gap, { maxMs: maxPauseMs });
 					if (paused > 0) {
 						World.markDirty();
 						persistence.markDirty();

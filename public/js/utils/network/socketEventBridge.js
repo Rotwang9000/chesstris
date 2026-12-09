@@ -103,6 +103,8 @@ const SIMPLE_FORWARD_EVENTS = Object.freeze([
 	'server_freeze',
 	// …and back: how far it moved the play clocks (sent on reconnect).
 	'server_thaw',
+	// …and the few seconds' hold after that are over: thaw.
+	'server_resume',
 	// The build the server runs (sent on every connect). Never forwarded
 	// before 2026-12-09, so the "newer version" check never ran; a frozen
 	// page reloads into the new build on it (js/ice/iceFreeze.js).

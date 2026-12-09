@@ -35,9 +35,22 @@ const { createBoatManager } = require('./world/boats');
 const advertisersRouter = require('../routes/advertisers');
 const { isBattleRegionCell } = require('./battle/geometry');
 const { createServices, startServiceTimers } = require('./services');
-const { createFreezeShutdown, thawAfterRestart } = require('./world/serverFreeze');
+const { createFreezeShutdown, thawAfterRestart, holdAfterThaw } = require('./world/serverFreeze');
+const { THAW_HOLD_MS } = require('./world/worldClock');
+const { SEA } = require('./battle/sea');
 
 const { createApp } = require('./app');
+
+/**
+ * How long the realm stays frozen after a thaw. Local playtests only:
+ * TETCHES_THAW_HOLD_MS (0–60000) overrides worldClock.THAW_HOLD_MS.
+ */
+function thawHoldMs(env = process.env) {
+	const raw = env.TETCHES_THAW_HOLD_MS;
+	if (raw === undefined || raw === '') return THAW_HOLD_MS;
+	const v = Number(raw);
+	return Number.isFinite(v) && v >= 0 && v <= 60000 ? Math.round(v) : THAW_HOLD_MS;
+}
 
 function bootstrap({ projectRoot = process.cwd() } = {}) {
 	const app = createApp({ projectRoot });
@@ -174,8 +187,11 @@ function bootstrap({ projectRoot = process.cwd() } = {}) {
 	// clock (ghost sweep, dormancy, check deadlines, battle sweeps). The
 	// battle sea pauses itself (worldClock.lastThaw()).
 	// Every pause running at the freeze is settled here too, thawed or
-	// not (serverFreeze.thawAfterRestart).
-	thawAfterRestart({ snapshot, World, pauseService, persistence });
+	// not (serverFreeze.thawAfterRestart). The clocks move by the hold
+	// too: the realm stays frozen a few seconds after boot (below).
+	const thawed = thawAfterRestart({ snapshot, World, pauseService, persistence, holdMs: thawHoldMs() });
+	const thaw = thawed && thawed.thaw;
+	const resumeAt = thaw && thaw.holdMs > 0 ? thaw.resumeAt : Date.now();
 
 	// Eagerly reap any persisted-yet-dead players right at boot so the
 	// first joiner doesn't get pushed miles away by a corpse the
@@ -238,7 +254,11 @@ function bootstrap({ projectRoot = process.cwd() } = {}) {
 	// Re-arm AI seats and socket aliases for battles restored from the
 	// snapshot (must run after ensureRoster so roster trims can't touch
 	// battle bots — they filter on `battleId`).
-	try { battleManager.init(); }
+	// (the sea waits out the hold as well: it moves from `resumeAt`; after
+	// a thaw it waits no more and no less than the world's clocks moved,
+	// plus the last sea tick before the freeze)
+	const seaMaxPauseMs = thaw && thaw.thawed ? thaw.gapMs + 2 * SEA.TICK_MS : undefined;
+	try { battleManager.init({ now: Math.max(Date.now(), resumeAt), maxPauseMs: seaMaxPauseMs }); }
 	catch (err) { console.warn('[Startup] Battle restore failed:', err.message); }
 
 	// Viking longships disabled — advertising is on sponsored cells again.
@@ -254,7 +274,11 @@ function bootstrap({ projectRoot = process.cwd() } = {}) {
 	});
 
 	// ── Timers ────────────────────────────────────────────────────────────
-	const timers = startServiceTimers(services);
+	// Back from a freeze, play starts after the hold (serverFreeze.
+	// holdAfterThaw): frozen until then, then `server_resume` to every
+	// page. Otherwise at once. (The same array goes to the shutdown.)
+	const timers = [];
+	holdAfterThaw({ thaw, io, startPlay: () => { timers.push(...startServiceTimers(services)); } });
 	persistence.startAutoSave();
 
 	// ── Graceful shutdown: freeze, tell the pages, save, exit ───────────

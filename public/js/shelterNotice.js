@@ -36,10 +36,14 @@ const clock = { endsAt: 0, startedAt: 0, timer: null, getState: null };
  * Thawed after a server restart: the shelter clock was held, so it ends
  * that much later (the server moved `shelteredUntil` on by the same).
  */
-export function holdShelterClock(frozenForMs) {
+export function holdShelterClock(frozenForMs, now = Date.now()) {
 	if (!clock.endsAt || !(frozenForMs > 0)) return;
-	clock.endsAt += frozenForMs;
-	clock.startedAt += frozenForMs;
+	// A clock can't have been held longer than it has existed: one started
+	// while frozen (a join during the hold after a restart — the server
+	// gives its time from the resume) moves only by its own frozen part.
+	const held = Math.min(frozenForMs, Math.max(0, now - clock.startedAt));
+	clock.endsAt += held;
+	clock.startedAt += held;
 }
 
 function localRecord(gameState) {
