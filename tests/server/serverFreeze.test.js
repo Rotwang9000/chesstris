@@ -4,7 +4,8 @@
  */
 
 const freeze = require('../../server/world/freeze');
-const { createFreezeShutdown } = require('../../server/world/serverFreeze');
+const { createFreezeShutdown, thawAfterRestart } = require('../../server/world/serverFreeze');
+const { createPowerUpManager } = require('../../server/game/PowerUpManager');
 const World = require('../../server/world/World');
 const { buildSnapshot } = require('../../server/persistence');
 const { thawWorld } = require('../../server/world/worldClock');
@@ -207,7 +208,7 @@ describe('the frozen save', () => {
 			expect(World.getWorld().pendingChecks.a.deadlineAt - bootAt).toBe(12_000);
 
 			const pauseService = createPauseService({});
-			expect(pauseService.rehydrate()).toEqual(['a']);
+			expect(pauseService.rehydrate()).toEqual({ kept: ['a'], ended: [] });
 			expect(back.paused).toBe(true);
 			// 60 s of a 30 min pause used before the freeze: the rest runs on.
 			jest.advanceTimersByTime(30 * 60 * 1000 - 60_000 - 1000);
@@ -224,9 +225,137 @@ describe('the frozen save', () => {
 		const p = World.upsertPlayer('a', { name: 'A' });
 		Object.assign(p, { paused: true, pauseState: { active: true, pausedAt: Date.now() - 31 * 60 * 1000, usesRemaining: 3, totalPausedMs: 0 } });
 		const pauseService = createPauseService({});
-		expect(pauseService.rehydrate()).toEqual([]);
+		expect(pauseService.rehydrate()).toEqual({ kept: [], ended: ['a'] });
 		expect(p.paused).toBe(false);
 		expect(p.pauseState.active).toBe(false);
+	});
+});
+
+describe('the frozen save keeps the power-up orbs', () => {
+	beforeEach(() => World.resetWorld());
+
+	test('an orb on the board at the freeze is still in the saved world', async () => {
+		World.upsertPlayer('a', { name: 'A' });
+		const orb = { id: 'orb-1', x: 4, z: 7, pieceType: 'KNIGHT', spawnedAt: 40_000, expiresAt: 400_000 };
+		World.getWorld().powerUps = [orb];
+		// The real manager: its reset() empties world.powerUps.
+		const powerUpManager = createPowerUpManager({
+			io: { emit() {}, to: () => ({ emit() {} }) },
+			broadcaster: { broadcastGameUpdate() {} },
+			persistence: { markDirty() {} },
+		});
+		let saved = null;
+		const t = deps({
+			persistence: {
+				stopAutoSave() {},
+				saveWorldSync: (opts) => { saved = JSON.parse(JSON.stringify(buildSnapshot(opts))); return true; },
+			},
+			World,
+		});
+		t.d.services.powerUpManager = powerUpManager;
+		await createFreezeShutdown(t.d)('SIGTERM');
+		clearInterval(t.timer);
+		expect(saved.frozenAt).toBe(50_000);
+		expect(saved.world.powerUps).toEqual([orb]);
+		expect(World.getWorld().powerUps).toEqual([orb]);
+	});
+});
+
+describe('boot after a freeze: no pause is left on without its timer', () => {
+	const MIN = 60 * 1000;
+	const frozenAt = 1_000_000_000;
+	let warn;
+
+	/** Save frozen with `a` paused `pausedFor` before the freeze, then restore. */
+	function frozenWorldWithPause(pausedFor) {
+		World.resetWorld();
+		const p = World.upsertPlayer('a', { name: 'A' });
+		Object.assign(p, { paused: true, pauseState: { active: true, pausedAt: frozenAt - pausedFor, usesRemaining: 3, totalPausedMs: 0 } });
+		const snapshot = JSON.parse(JSON.stringify(buildSnapshot({ frozenAt })));
+		World.resetWorld();
+		World.restoreWorldFromSnapshot(snapshot.world);
+		expect(World.getPlayer('a').paused).toBe(true);   // as saved
+		return snapshot;
+	}
+
+	beforeEach(() => {
+		jest.useFakeTimers();
+		warn = jest.fn();
+	});
+	afterEach(() => jest.useRealTimers());
+
+	test('not a frozen save: nothing to thaw, no pause touched', () => {
+		const pauseService = { rehydrate: jest.fn() };
+		expect(thawAfterRestart({ snapshot: { world: {} }, World, pauseService })).toBeNull();
+		expect(pauseService.rehydrate).not.toHaveBeenCalled();
+	});
+
+	test('thawed: the pause runs on for what is left of it', () => {
+		const snapshot = frozenWorldWithPause(5 * MIN);
+		const bootAt = frozenAt + 20_000;
+		jest.setSystemTime(bootAt);
+		const out = thawAfterRestart({ snapshot, World, pauseService: createPauseService({}), now: bootAt, log() {}, warn });
+		expect(out.thaw.thawed).toBe(true);
+		expect(out.pausesKept).toEqual(['a']);
+		const p = World.getPlayer('a');
+		jest.advanceTimersByTime(25 * MIN - 1000);
+		expect(p.paused).toBe(true);
+		jest.advanceTimersByTime(2000);
+		expect(p.paused).toBe(false);
+	});
+
+	test('over the 30 min cap: the pause ends at boot, charged only what ran before the freeze', () => {
+		const snapshot = frozenWorldWithPause(5 * MIN);
+		const bootAt = frozenAt + 3 * 60 * MIN;            // down 3 hours
+		jest.setSystemTime(bootAt);
+		const out = thawAfterRestart({ snapshot, World, pauseService: createPauseService({}), now: bootAt, log() {}, warn });
+		expect(out.thaw).toMatchObject({ thawed: false, overCap: true });
+		expect(out.pausesEnded).toEqual(['a']);
+		const p = World.getPlayer('a');
+		expect(p.paused).toBe(false);
+		expect(p.pauseState.active).toBe(false);
+		expect(p.pauseState.totalPausedMs).toBe(5 * MIN);
+		expect(p.pauseState.usesRemaining).toBe(3);
+	});
+
+	test('the clock went backwards (nothing to shift): the pause is kept, with its timer', () => {
+		const snapshot = frozenWorldWithPause(5 * MIN);
+		const bootAt = frozenAt - 10_000;
+		jest.setSystemTime(bootAt);
+		const out = thawAfterRestart({ snapshot, World, pauseService: createPauseService({}), now: bootAt, log() {}, warn });
+		expect(out.thaw.thawed).toBe(false);
+		expect(out.pausesKept).toEqual(['a']);
+		const p = World.getPlayer('a');
+		expect(p.paused).toBe(true);
+		jest.advanceTimersByTime(30 * MIN);
+		expect(p.paused).toBe(false);
+	});
+
+	test('the thaw throws: the pause still ends at boot (and the boot goes on)', () => {
+		const snapshot = frozenWorldWithPause(5 * MIN);
+		const bootAt = frozenAt + 20_000;
+		jest.setSystemTime(bootAt);
+		const persistence = { markDirty: jest.fn() };
+		const out = thawAfterRestart({
+			snapshot, World, pauseService: createPauseService({}), persistence, now: bootAt, log() {}, warn,
+			thaw: () => { throw new Error('bad clock'); },
+		});
+		expect(warn).toHaveBeenCalled();
+		expect(out.thaw).toBeNull();
+		expect(out.pausesEnded).toEqual(['a']);
+		expect(World.getPlayer('a').paused).toBe(false);
+		expect(World.getPlayer('a').pauseState.totalPausedMs).toBe(5 * MIN);
+		expect(persistence.markDirty).toHaveBeenCalled();
+	});
+
+	test('a pause service that throws does not stop the boot', () => {
+		const snapshot = frozenWorldWithPause(5 * MIN);
+		const out = thawAfterRestart({
+			snapshot, World, now: frozenAt + 1000, log() {}, warn,
+			pauseService: { rehydrate: () => { throw new Error('boom'); } },
+		});
+		expect(out.thaw.thawed).toBe(true);
+		expect(warn).toHaveBeenCalledWith('[Freeze] pause rehydrate failed:', 'boom');
 	});
 });
 

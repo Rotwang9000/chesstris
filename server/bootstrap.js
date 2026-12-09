@@ -35,8 +35,7 @@ const { createBoatManager } = require('./world/boats');
 const advertisersRouter = require('../routes/advertisers');
 const { isBattleRegionCell } = require('./battle/geometry');
 const { createServices, startServiceTimers } = require('./services');
-const { thawWorld } = require('./world/worldClock');
-const { createFreezeShutdown } = require('./world/serverFreeze');
+const { createFreezeShutdown, thawAfterRestart } = require('./world/serverFreeze');
 
 const { createApp } = require('./app');
 
@@ -174,20 +173,9 @@ function bootstrap({ projectRoot = process.cwd() } = {}) {
 	// resumes where it stopped. Must come before anything below reads a
 	// clock (ghost sweep, dormancy, check deadlines, battle sweeps). The
 	// battle sea pauses itself (worldClock.lastThaw()).
-	if (snapshot && snapshot.frozenAt) {
-		try {
-			const thaw = thawWorld(World.getWorld(), snapshot.frozenAt, { log: (line) => console.log(line) });
-			// Write the thawed world out at the next autosave, so a later
-			// restart never thaws the same freeze twice.
-			persistence.markDirty();
-			if (thaw.thawed) {
-				const kept = pauseService.rehydrate();
-				if (kept.length > 0) console.log(`[Freeze] ${kept.length} pause(s) carried through the restart.`);
-			}
-		} catch (err) {
-			console.warn('[Freeze] thaw failed; the world resumes as saved:', err.message);
-		}
-	}
+	// Every pause running at the freeze is settled here too, thawed or
+	// not (serverFreeze.thawAfterRestart).
+	thawAfterRestart({ snapshot, World, pauseService, persistence });
 
 	// Eagerly reap any persisted-yet-dead players right at boot so the
 	// first joiner doesn't get pushed miles away by a corpse the

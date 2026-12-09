@@ -134,7 +134,13 @@ function createPauseService({ io = null, broadcaster = null, persistence = null 
 		return { ok: true, status };
 	}
 
-	function resume(playerId, { reason = 'manual' } = {}) {
+	/**
+	 * @param {string} playerId
+	 * @param {{reason?: string, endAt?: number}} [opts] endAt: when the
+	 *   pause stopped counting (default now) — rehydrate after a restart
+	 *   that did not thaw charges only the time before the freeze
+	 */
+	function resume(playerId, { reason = 'manual', endAt = null } = {}) {
 		const player = World.getPlayer(playerId);
 		if (!player) return { ok: false, error: 'player_not_found' };
 		const state = ensurePauseRecord(player);
@@ -143,7 +149,8 @@ function createPauseService({ io = null, broadcaster = null, persistence = null 
 			return { ok: true, status: buildStatus(player), alreadyResumed: true };
 		}
 
-		const elapsed = Math.max(0, nowMs() - (state.pausedAt || nowMs()));
+		const until = Number.isFinite(Number(endAt)) && Number(endAt) > 0 ? Number(endAt) : nowMs();
+		const elapsed = Math.max(0, until - (state.pausedAt || until));
 		state.active = false;
 		state.totalPausedMs = Math.min(PAUSE_MAX_TOTAL_MS, state.totalPausedMs + elapsed);
 		state.lastResumeAt = nowMs();
@@ -181,30 +188,46 @@ function createPauseService({ io = null, broadcaster = null, persistence = null 
 	}
 
 	/**
-	 * Boot after a freeze (world/freeze.js): a pause that was running
-	 * was saved as it stood (its pausedAt moved on by the time the
-	 * server was down, world/worldClock.js). Re-arm its auto-resume for
-	 * what is left of it, or end it now if nothing is.
-	 * @returns {string[]} the players still paused
+	 * Boot after a freeze (world/freeze.js, serverFreeze.thawAfterRestart):
+	 * a pause that was running was saved as it stood. With the world
+	 * thawed (its pausedAt moved on by the downtime, world/worldClock.js)
+	 * re-arm its auto-resume for what is left of it, or end it now if
+	 * nothing is. With `endAt` (the world was not thawed: over the cap, or
+	 * the thaw failed) end every one now, charged up to `endAt` only.
+	 * Either way no pause is left on without a timer to end it.
+	 * @param {{endAt?: number}} [opts]
+	 * @returns {{kept: string[], ended: string[]}}
 	 */
-	function rehydrate() {
+	function rehydrate({ endAt = null } = {}) {
 		const kept = [];
+		const ended = [];
 		const world = World.getWorld();
+		const endAll = Number.isFinite(Number(endAt)) && Number(endAt) > 0;
 		for (const player of Object.values((world && world.players) || {})) {
 			const state = player && player.pauseState;
-			if (!state || !state.active) continue;
+			if (!state || !state.active) {
+				// (a stray flag with no pause behind it)
+				if (player && player.paused === true) player.paused = false;
+				continue;
+			}
 			player.paused = true;
+			if (endAll) {
+				resume(player.id, { reason: 'auto_timeout', endAt: Number(endAt) });
+				ended.push(player.id);
+				continue;
+			}
 			const budget = PAUSE_MAX_TOTAL_MS - (Number(state.totalPausedMs) || 0);
 			const cap = Math.min(PAUSE_AUTO_RESUME_MS, budget);
 			const left = cap - Math.max(0, nowMs() - (Number(state.pausedAt) || nowMs()));
 			if (left <= 0) {
 				resume(player.id, { reason: 'auto_timeout' });
+				ended.push(player.id);
 				continue;
 			}
 			armAutoResume(player.id, left);
 			kept.push(player.id);
 		}
-		return kept;
+		return { kept, ended };
 	}
 
 	return {

@@ -18,6 +18,7 @@
 'use strict';
 
 const freeze = require('./freeze');
+const { thawWorld } = require('./worldClock');
 
 const FLUSH_MS = 300;
 const CASCADE_CAP_MS = 1500;
@@ -72,7 +73,8 @@ function createFreezeShutdown(deps) {
 		quietly('home zones', () => s.homeZoneDegradation && s.homeZoneDegradation.reset());
 		quietly('lone kings', () => s.loneKingSweep && s.loneKingSweep.reset());
 		quietly('ghost sweep', () => s.ghostPlayerSweep && s.ghostPlayerSweep.reset());
-		quietly('power-ups', () => s.powerUpManager && s.powerUpManager.reset());
+		// (Not powerUpManager.reset(): that empties world.powerUps, and the
+		// save below would then lose every orb. Its tick is in `timers`.)
 		quietly('suicidal pawns', () => s.gameManager && s.gameManager.chessManager
 			&& typeof s.gameManager.chessManager.dispose === 'function' && s.gameManager.chessManager.dispose());
 		quietly('boats', () => boatManager && boatManager.stop());
@@ -136,8 +138,69 @@ function createFreezeShutdown(deps) {
 	};
 }
 
+/**
+ * Boot after a frozen save: thaw the world (worldClock.thawWorld), then
+ * settle every pause that was running at the freeze. Whatever the thaw
+ * did, no pause is left on without its auto-resume (a paused owner's
+ * pieces cannot be captured and their kingdom never goes dormant, so a
+ * pause stuck on is an invulnerable kingdom):
+ *
+ *   • thawed (or nothing to move: the clock did not advance) — each
+ *     pause runs on for what is left of it;
+ *   • over the cap, or the thaw failed — the world "simply resumes",
+ *     so each pause ends now, charged only the time it ran before the
+ *     freeze (the downtime is not the player's).
+ *
+ * @param {Object} deps
+ * @param {Object} deps.snapshot          the loaded save
+ * @param {Object} deps.World
+ * @param {Object} deps.pauseService
+ * @param {Object} [deps.persistence]
+ * @param {number} [deps.now]
+ * @param {Function} [deps.log]
+ * @param {Function} [deps.warn]
+ * @param {Function} [deps.thaw]         thawWorld (tests)
+ * @returns {{ thaw: Object|null, pausesKept: string[], pausesEnded: string[] } | null}
+ *   null when the save was not a freeze
+ */
+function thawAfterRestart({
+	snapshot, World, pauseService, persistence = null,
+	now = Date.now(),
+	log = (...args) => console.log(...args),
+	warn = (...args) => console.warn(...args),
+	thaw = thawWorld,
+} = {}) {
+	const frozenAt = Number(snapshot && snapshot.frozenAt);
+	if (!(frozenAt > 0)) return null;
+
+	let result = null;
+	try {
+		result = thaw(World.getWorld(), frozenAt, { now, log: (line) => log(line) });
+	} catch (err) {
+		warn('[Freeze] thaw failed; the world resumes as saved:', err && err.message);
+	}
+	// Write the thawed world out at the next autosave, so a later
+	// restart never thaws the same freeze twice.
+	try { if (persistence) persistence.markDirty(); } catch (_e) { /* next save */ }
+
+	const out = { thaw: result, pausesKept: [], pausesEnded: [] };
+	if (!pauseService || typeof pauseService.rehydrate !== 'function') return out;
+	const resumesInPlace = !!(result && !result.overCap);
+	try {
+		const settled = pauseService.rehydrate(resumesInPlace ? {} : { endAt: frozenAt });
+		out.pausesKept = settled.kept || [];
+		out.pausesEnded = settled.ended || [];
+	} catch (err) {
+		warn('[Freeze] pause rehydrate failed:', err && err.message);
+	}
+	if (out.pausesKept.length > 0) log(`[Freeze] ${out.pausesKept.length} pause(s) carried through the restart.`);
+	if (out.pausesEnded.length > 0) log(`[Freeze] ${out.pausesEnded.length} pause(s) ended at boot.`);
+	return out;
+}
+
 module.exports = {
 	createFreezeShutdown,
+	thawAfterRestart,
 	FLUSH_MS,
 	CASCADE_CAP_MS,
 	HARD_EXIT_MS,
