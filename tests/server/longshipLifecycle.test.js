@@ -177,12 +177,13 @@ describe('loss and rebuild', () => {
 		const mooring = battle.fleet.moorings[seat.seatId];
 		const sinkAt = sinkOf(seat);
 		manager.seaTick({ now: sinkAt });
+		// (The armies are turned copies, so every mooring may go at once.)
 		const sunk = named('ship_sunk');
-		expect(sunk[0]).toMatchObject({ x: mooring.x, z: mooring.z, passengerId: null });
+		expect(sunk).toContainEqual(expect.objectContaining({ x: mooring.x, z: mooring.z, passengerId: null }));
 		expect(cellAt(mooring)).toBeNull();
 
 		manager.tick({ now: sinkAt + 1 });
-		expect(named('ship_lost')[0]).toMatchObject({ seatId: seat.seatId, reason: 'sunk' });
+		expect(named('ship_lost')).toContainEqual(expect.objectContaining({ seatId: seat.seatId, reason: 'sunk' }));
 		manager.tick({ now: sinkAt + 1 + SHIP.RESPAWN_MS });
 		expect(battle.status).toBe('active');
 		expect(shipsOf(battle).filter(e => e.ship.player === seat.seatId)).toHaveLength(0);

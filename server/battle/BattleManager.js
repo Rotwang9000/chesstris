@@ -49,6 +49,7 @@ const crypto = require('crypto');
 const World = require('../world/World');
 const Sessions = require('../world/Sessions');
 const { generateGameKey } = require('../auth/gameKey');
+const { normaliseArmy, armyLayout, armySize, armyForNewBattle } = require('./army');
 const {
 	BATTLE,
 	arenaCentreForSlot,
@@ -256,6 +257,9 @@ function createBattleManager({ gameManager, aiRunner, broadcaster, persistence, 
 			// Clients adopt the battle's edition (never their own URL) on
 			// join, bot takeover and reconnect.
 			edition: battleEdition(battle),
+			army: normaliseArmy(battle.army),
+			armyChosen: !!battle.armyChosen,
+			armySize: armySize(battle.army),
 			sea: publicSea(battle),
 			isPublic: !!battle.isPublic,
 			startsInMs: battle.isPublic && battle.status === 'lobby'
@@ -335,7 +339,7 @@ function createBattleManager({ gameManager, aiRunner, broadcaster, persistence, 
 	 */
 	function createBattle({
 		hostId, hostName, seatCount = 2, botDifficulty = 'auto', mode = BATTLE_MODES.QUICK,
-		edition = EDITIONS.STANDARD,
+		edition = EDITIONS.STANDARD, army = null,
 	}) {
 		const seats = Number(seatCount);
 		if (!Number.isInteger(seats) || seats < BATTLE.MIN_SEATS || seats > BATTLE.MAX_SEATS) {
@@ -358,6 +362,7 @@ function createBattleManager({ gameManager, aiRunner, broadcaster, persistence, 
 		let guard = 0;
 		while (battleByCode(code) && guard++ < 20) code = generateGameKey();
 		const id = newBattleId();
+		const dealt = armyForNewBattle(normaliseBattleMode(mode), army);
 
 		const battle = {
 			id,
@@ -369,6 +374,11 @@ function createBattleManager({ gameManager, aiRunner, broadcaster, persistence, 
 			botDifficulty: normaliseBotDifficulty(botDifficulty),
 			mode: normaliseBattleMode(mode),
 			edition: normaliseEdition(edition),
+			// How many pieces each seat starts with (server/battle/army.js):
+			// the one asked for, else the mode's default. `armyChosen` lets
+			// a rematch keep a chosen army and otherwise follow the mode.
+			army: dealt.army,
+			armyChosen: dealt.chosen,
 			hostId: String(hostId),
 			createdAt: Date.now(),
 			startedAt: null,
@@ -649,7 +659,9 @@ function createBattleManager({ gameManager, aiRunner, broadcaster, persistence, 
 			? BOT_PACE.DEFAULT_INTERVAL_MS
 			: (MIN_COMPUTER_MOVE_INTERVAL_MS[botProfile] || 10000);
 
-		const zones = seatHomeZones(battle.centre, battle.seats.length);
+		// Battles saved before armies existed have none: the full army.
+		const layout = armyLayout(battle.army);
+		const zones = seatHomeZones(battle.centre, battle.seats.length, { longSide: layout.width });
 		for (const seat of battle.seats) {
 			const zone = zones[seat.index];
 			const record = World.upsertPlayer(seat.seatId, {
@@ -670,7 +682,7 @@ function createBattleManager({ gameManager, aiRunner, broadcaster, persistence, 
 			});
 
 			world.homeZones[seat.seatId] = zone;
-			const pieces = gameManager.chessManager.initializeChessPieces(world, seat.seatId, zone);
+			const pieces = gameManager.chessManager.initializeChessPieces(world, seat.seatId, zone, layout, { rotational: true });
 			if (Array.isArray(pieces) && pieces.length > 0) {
 				world.chessPieces.push(...pieces);
 			}

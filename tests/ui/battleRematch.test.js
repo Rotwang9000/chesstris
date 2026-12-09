@@ -200,6 +200,26 @@ describe('Rematch starts clean', () => {
 		emitServerEvent('battle_finished', finished(first, 'battle-b1-s1'));
 		expect(gameState.currentTetromino).toBeNull();
 	});
+
+	// Quick deals 10 pieces and Tide 16 unless a battle chose its own: a
+	// rematch keeps a chosen army, and otherwise lets the mode decide.
+	test.each([
+		['no army chosen: the new battle follows its mode', { army: 'five', armyChosen: false }, undefined],
+		['a chosen army carries over', { army: 'half', armyChosen: true }, 'half'],
+		['a battle from before armies: the mode decides', {}, undefined],
+	])('%s', async (_label, armyFields, sent) => {
+		boot();
+		const first = battle('b1', armyFields);
+		emitServerEvent('battle_started', { battle: first });
+		emitServerEvent('battle_finished', finished(first, 'battle-b1-s1'));
+		serveRematch(battle('b2', { centre: { x: 2064, z: 2000 } }));
+		button(/Rematch/).click();
+		await settle();
+		const create = mockSocket.emit.mock.calls.find(c => c[0] === 'battle_create');
+		expect(create[1].mode).toBe('quick');
+		expect(create[1].army).toBe(sent);
+		expect('army' in create[1]).toBe(sent !== undefined);
+	});
 });
 
 describe('dropPieceInHand', () => {

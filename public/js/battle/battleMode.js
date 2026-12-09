@@ -32,6 +32,7 @@ import { paintingEvent, startPaintings } from '../paintings/index.js';
 import { setSeatHold } from './seatHold.js';
 import { dropPieceInHand } from './pieceInHand.js';
 import { noteSuddenDeathChange } from './suddenDeathView.js';
+import { piecesForMode, battlePieces, piecesLabel } from './armyClient.js';
 
 const DIALOG_ID = 'tetches-battle-dialog';
 const CAMERA_FLY_DELAY_MS = 1200;  // let the battle board arrive first
@@ -44,11 +45,20 @@ const BATTLE_CODE_PATTERN = /^[A-Za-z0-9]{4,8}$/;
  * tide rises band by band (Tide). Anything longer is the main game, so
  * Classic is no longer offered (saved classic battles still play).
  */
-const MODE_OPTIONS = [
-	{ value: 'quick', label: '🌊 Quick · 6–8 min' },
-	{ value: 'tide', label: '⚓ Tide · ~20 min' },
+// (each line also says how many pieces a side starts with: armyClient.js)
+export const MODE_OPTIONS = [
+	{ value: 'quick', label: `🌊 Quick · 6–8 min · ${piecesLabel(piecesForMode('quick'))}` },
+	{ value: 'tide', label: `⚓ Tide · ~20 min · ${piecesLabel(piecesForMode('tide'))}` },
 ];
 const MODE_NOTE = 'Longer? Play the main game.';
+
+/** The lobby's one line on how this battle ends, and the size of each army. */
+export function lobbyModeText(battle) {
+	const each = `${piecesLabel(battlePieces(battle))} each`;
+	if (battle?.mode === 'classic') return `Classic: fight until one king is left. ${each}`;
+	if (battle?.mode === 'tide') return `Tide: the tide rises band by band and the sea wall moves in. About 20 minutes. ${each}`;
+	return `Quick: the sea closes in from every side. Last king above water wins. ${each}`;
+}
 
 /** A mode for a new battle: 'classic' (old preferences, rematches) is Tide now. */
 export function normaliseModeChoice(mode) {
@@ -494,8 +504,10 @@ async function rematch(battle) {
 	const realId = String(getPlayerId() || '');
 	const friends = (battle.seats || []).filter(s => !s.isAi && String(s.controlledBy) !== realId);
 	const seatCount = battle.seatCount || (battle.seats || []).length || 2;
+	// A chosen army carries over; otherwise the new battle deals its mode's.
 	const created = await createBattle(seatCount, battle.botDifficulty || 'auto',
-		normaliseModeChoice(battle.mode || 'quick'), adoptedEdition(battle));
+		normaliseModeChoice(battle.mode || 'quick'), adoptedEdition(battle),
+		battle.armyChosen ? battle.army : undefined);
 	if (!created.success) {
 		showToastMessage(created.error || 'Could not start a rematch', { variant: 'alert' });
 		return;
@@ -574,9 +586,15 @@ function liteRefusesViking(edition) {
  * @param {string} [edition] 'viking' | 'standard'; defaults to this
  *        client's edition (?edition=viking asks for a Viking battle).
  */
-export function createBattle(seatCount, botDifficulty = 'auto', mode = 'quick', edition = requestedBattleEdition()) {
+/**
+ * @param {string} [army] 'full' | 'half' | 'five'; left out, the server
+ *        deals the mode's army (Quick 10 pieces, Tide 16).
+ */
+export function createBattle(seatCount, botDifficulty = 'auto', mode = 'quick', edition = requestedBattleEdition(), army = undefined) {
 	if (liteRefusesViking(edition)) return Promise.resolve({ success: false, error: VIKING_LITE_REFUSAL });
-	return emitBattle('battle_create', { seatCount, botDifficulty, mode: normaliseModeChoice(mode), edition });
+	const payload = { seatCount, botDifficulty, mode: normaliseModeChoice(mode), edition };
+	if (army) payload.army = army;
+	return emitBattle('battle_create', payload);
 }
 
 export async function joinBattle(code) {
@@ -987,8 +1005,8 @@ function renderOfflineSetup(card) {
 		{ value: 'auto', label: 'Auto', title: 'Bots pace themselves to your speed' },
 	], prefs.botDifficulty || 'medium');
 	const mode = choiceRow(card, 'GAME', [
-		{ value: 'quick', label: '🌊 Quick · 6–8 min', title: 'The sea closes in from every side' },
-		{ value: 'tide', label: '⚓ Tide · ~20 min', title: 'The tide rises band by band, and the sea wall moves in' },
+		{ value: 'quick', label: MODE_OPTIONS[0].label, title: 'The sea closes in from every side' },
+		{ value: 'tide', label: MODE_OPTIONS[1].label, title: 'The tide rises band by band, and the sea wall moves in' },
 	], normaliseModeChoice(prefs.mode || 'quick'));
 
 	const playBtn = themedButton('⚔ Play', { primary: true });
@@ -1295,10 +1313,7 @@ function renderLobby(card, battle) {
 				: diffChoice.label, 'good', { marginBottom: '6px' }));
 	}
 
-	let modeText = 'Quick: the sea closes in from every side. Last king above water wins';
-	if (battle.mode === 'classic') modeText = 'Classic: fight until one king is left';
-	else if (battle.mode === 'tide') modeText = 'Tide: the tide rises band by band and the sea wall moves in. About 20 minutes';
-	card.appendChild(note(modeText, 'sea', { marginBottom: '10px' }));
+	card.appendChild(note(lobbyModeText(battle), 'sea', { marginBottom: '10px' }));
 	appendVikingBadge(card, battle);
 
 	const waitNote = el('div', {}, '', 'tx-text');
