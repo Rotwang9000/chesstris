@@ -68,7 +68,7 @@ const CSS = `
 #${OVERLAY_ID}.ice-thawing .ice-cracks { opacity: 1; transition: opacity 200ms; }
 #${OVERLAY_ID}.ice-thawing .ice-cracks path { stroke-dashoffset: 0; transition: stroke-dashoffset 420ms ease-out; }
 #${BANNER_ID} {
-	position: fixed; left: 50%; top: 16%; transform: translateX(-50%); z-index: 99991;
+	position: fixed; left: 0; right: 0; margin: 0 auto; width: max-content; top: 16%; z-index: 99991;
 	padding: 10px 18px; border-radius: 10px; max-width: min(88vw, 520px); text-align: center;
 	font: 600 16px/1.35 Georgia, 'Times New Roman', serif; letter-spacing: 0.01em;
 	color: #20405e; background: rgba(240,248,255,0.86);
