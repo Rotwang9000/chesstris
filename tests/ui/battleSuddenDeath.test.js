@@ -11,7 +11,10 @@ import {
 	suddenDeathOutcomeLine, resetSuddenDeathView, SUDDEN_DEATH_LEVEL_TEXT, seaDrawTime,
 } from '../../public/js/battle/suddenDeathView.js';
 import { seaTimeAt, isCellInsideOwnArena, resetServerClock } from '../../public/js/battle/battleRules.js';
-import { seaHudText } from '../../public/js/battle/seaOverlay.js';
+import {
+	seaHudText, sinkReachedCells, onServerUpdate, stopSeaOverlay, HELD_TILE_OPACITY,
+} from '../../public/js/battle/seaOverlay.js';
+import gameState from '../../public/js/utils/gameState.js';
 import { describeOutcome } from '../../public/js/battle/battleResults.js';
 
 const serverSea = require('../../server/battle/sea');
@@ -93,6 +96,37 @@ test('while it runs the sea is drawn where it halted, not replaying its last min
 	expect(serverSea.cellsSunkBy(battle, at + 60000).length).toBe(serverSea.cellsSunkBy(unpaused, at).length);
 	const level = { ...sea, suddenDeath: { ...sea.suddenDeath, outcome: 'level' } };
 	expect(seaDrawTime(level, at + 1000)).toBe(at + 1000);
+});
+
+test('a server update during sudden death: ground put back on a square that just went is taken off again', () => {
+	const { battle, at } = battleInSuddenDeath();
+	const client = { id: battle.id, centre: battle.centre, playRadius: battle.playRadius, sea: serverSea.publicSea(battle, at) };
+	// Every square the sea took up to the halt (on the paused plan: up to its end).
+	const sunk = serverSea.cellsSunkBy(battle, battle.suddenDeath.endsAt);
+	const boardWith = () => ({ cells: Object.fromEntries(sunk.map(c => [`${c.x},${c.z}`, [{ type: 'tetromino' }]])) });
+	const recent = sunk.filter(c => c.t > battle.suddenDeath.endsAt - 3000).pop();
+	expect(recent).toBeDefined();
+	const key = `${recent.x},${recent.z}`;
+	const realNow = Date.now;
+	gameState.activeBattle = client;
+	try {
+		Date.now = () => at + 10000;
+		// The page has sunk everything up to the halt…
+		sinkReachedCells(boardWith(), client, seaDrawTime(client.sea, at + 10000));
+		// …then an update arrives with that square up again.
+		const update = boardWith();
+		onServerUpdate({ detail: { board: update, fullUpdate: true } });
+		expect(update.cells[key]).toBeUndefined();
+	} finally {
+		Date.now = realNow;
+		gameState.activeBattle = null;
+		stopSeaOverlay();
+	}
+});
+
+test('while it runs the ground the sea takes next is marked steadily, under the warning floor', () => {
+	expect(HELD_TILE_OPACITY).toBeGreaterThan(0);
+	expect(HELD_TILE_OPACITY).toBeLessThan(0.2);
 });
 
 test('the start is flashed once; a level end says the sea rises again', () => {

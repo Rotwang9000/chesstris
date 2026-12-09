@@ -632,6 +632,55 @@ describe('a count heard late', () => {
 });
 
 // Review 2026-12-09 of the hold.
+describe('the hold: integrated review fixes', () => {
+	test('reloading into a new build: no resume, version or board wait thaws the old build', () => {
+		const r = rig({ reloadForNewBuild: jest.fn(() => true) });
+		restart(r);
+		r.ctl.noteServerThaw({ gapMs: 9000, resumeInMs: 3000 });
+		expect(r.ctl.noteServerVersion('v2', 'v1')).toBe(true);
+		r.ctl.noteServerState();
+		jest.advanceTimersByTime(3000);
+		r.ctl.noteServerResume();
+		jest.advanceTimersByTime(VERSION_WAIT_MS + STATE_WAIT_MS + 100);
+		expect(r.ctl.state()).toBe('frozen');
+		// (a reload that never happens: the fallback still lifts it)
+		jest.advanceTimersByTime(FALLBACK_MS);
+		expect(r.ctl.state()).not.toBe('frozen');
+	});
+
+	test('the hold with 0 ms left (the resume on its way) is still the hold, not a new restart', () => {
+		const r = rig();
+		restart(r);
+		r.ctl.noteServerThaw({ gapMs: 9000, resumeInMs: 2000 });
+		r.ctl.noteServerVersion('v1', 'v1');
+		r.ctl.noteServerState();
+		jest.advanceTimersByTime(2000);
+		// A late server_freeze from the hold: resumeAt set, nothing left.
+		r.ctl.freeze({ reason: 'thawing', resumeAt: 1_800_000_000_000, resumeInMs: 0 });
+		r.ctl.noteServerResume();
+		expect(r.ctl.state()).toBe('thawing');            // at once: nothing it knew was dropped
+	});
+
+	test('the countdown writes its banner only when the words change', () => {
+		const overlay = createIceOverlay(document);
+		overlay.show();
+		const banner = document.getElementById('ice-banner');
+		const writes = [];
+		new MutationObserver(m => writes.push(...m)).observe(banner, { childList: true, characterData: true, subtree: true });
+		overlay.setCountdown(4);
+		overlay.setCountdown(4);
+		overlay.setCountdown(3.6);   // (rounded by the caller: same words)
+		return Promise.resolve().then(() => {
+			const before = writes.length;
+			overlay.setCountdown(4);
+			return Promise.resolve().then(() => {
+				expect(writes.length).toBe(before);
+				expect(banner.textContent).toBe('❄ Thawing in 4…');
+			});
+		});
+	});
+});
+
 describe('the hold: review fixes', () => {
 	test('a page that loads during the hold: the board it got then counts, so it thaws on the resume', () => {
 		const r = rig();
@@ -750,6 +799,16 @@ describe('"Reconnected!" waits for the server\'s greeting', () => {
 		expect(show).toHaveBeenCalledTimes(1);
 		t.flush();
 		expect(show).toHaveBeenCalledTimes(1);
+	});
+
+	test('the connection going again before the greeting: never said', () => {
+		const show = jest.fn();
+		const t = createDeferredBackToast({ show });
+		t.defer(RECONNECTED_TEXT, 2000);
+		t.cancel();
+		jest.advanceTimersByTime(BACK_TOAST_WAIT_MS * 2);
+		t.flush();
+		expect(show).not.toHaveBeenCalled();
 	});
 });
 

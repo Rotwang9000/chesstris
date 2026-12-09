@@ -56,6 +56,7 @@ const {
 	ringCells,
 	seatHomeZones,
 	playRadiusForSeats,
+	radialBand,
 } = require('./geometry');
 const {
 	COMPUTER_DIFFICULTY,
@@ -84,7 +85,9 @@ const {
 	isTide,
 	pauseSea,
 	sinkAtMs,
+	seaClock,
 } = require('./sea');
+const seaPlan = require('./seaPlan');
 const suddenDeath = require('./suddenDeath');
 const tide = require('./tide');
 const pieces = require('../game/pieces');
@@ -870,6 +873,23 @@ function createBattleManager({ gameManager, aiRunner, broadcaster, persistence, 
 		return changed;
 	}
 
+	/**
+	 * Ground that reappeared on drowned squares (line-clear gravity can
+	 * drop a block there) goes straight back under. Ships are left alone:
+	 * they can't sail onto sunk water, and the sinking pass already sank
+	 * any that were caught.
+	 */
+	function resinkDrowned(battle, until) {
+		let changed = false;
+		const cells = World.getWorld().board?.cells || {};
+		for (const { x, z, t } of cellsSunkBy(battle, until)) {
+			const cell = cells[`${x},${z}`];
+			if (!cell || (Array.isArray(cell) && (cell.length === 0 || shipRules.cellHasShip(cell)))) continue;
+			if (sinkCell(battle, x, z, t)) changed = true;
+		}
+		return changed;
+	}
+
 	/** Quick fronts (or a v1 spiral): sink every cell that is due. */
 	function frontsTick(battle, now) {
 		let changed = false;
@@ -878,21 +898,17 @@ function createBattleManager({ gameManager, aiRunner, broadcaster, persistence, 
 			// v2: the clock mark stays fresh through the calm too, so a
 			// restart then pauses the sea by the downtime.
 			if (planOf(battle) && now < seaStartMs(battle)) battle.seaSunkUntil = now;
-			return false;
+			// Sudden death holds the sea (seaSunkUntil sits at its end, and
+			// the paused plan is read at the sea's own clock): ground that
+			// reappears on drowned squares still goes back under meanwhile.
+			return suddenDeath.isActive(battle)
+				? resinkDrowned(battle, Math.min(since, seaClock(battle, now)))
+				: false;
 		}
 		for (const { x, z, t } of cellsSinkingBetween(battle, since, now)) {
 			if (sinkCell(battle, x, z, t)) changed = true;
 		}
-		// Ground that reappeared on drowned squares (line-clear gravity
-		// can drop a block there) goes straight back under. Ships are
-		// left alone: they can't sail onto sunk water, and the pass
-		// above already sank any that were caught.
-		const cells = World.getWorld().board?.cells || {};
-		for (const { x, z, t } of cellsSunkBy(battle, Math.min(now, since))) {
-			const cell = cells[`${x},${z}`];
-			if (!cell || (Array.isArray(cell) && (cell.length === 0 || shipRules.cellHasShip(cell)))) continue;
-			if (sinkCell(battle, x, z, t)) changed = true;
-		}
+		if (resinkDrowned(battle, Math.min(now, since))) changed = true;
 		battle.seaSunkUntil = now;
 		return changed;
 	}
@@ -919,11 +935,38 @@ function createBattleManager({ gameManager, aiRunner, broadcaster, persistence, 
 	 * was due by now has gone before the halt.
 	 * @returns {boolean} the battle changed
 	 */
+	/**
+	 * Tide: a flood's hold (rowers shoring the wall) is decided only when
+	 * the flood comes, so until then the kings' shared sink time leaves it
+	 * out. If a seat would shore the kings' flood, wait for that decision:
+	 * the flood may well come later, and sudden death must not end a
+	 * battle the shored tide would have let go on. (Ships are judged at
+	 * the flood's time, as the decision will be.)
+	 */
+	function tideHoldPending(battle, standing, shared) {
+		if (!isTide(battle) || !battle.centre) return false;
+		const plan = planOf(battle);
+		const king = standing[0] && standing[0].king && standing[0].king.position;
+		if (!plan || !king) return false;
+		const band = radialBand(battle.centre, king.x, king.z);
+		const k = plan.outerBand - band;
+		const state = battle.tide || {};
+		const decided = Number.isInteger(state.decided) ? state.decided : -1;
+		if (!(k >= 0) || k <= decided) return false;
+		const found = ships.shoringSeats(World.getWorld(), battle, shared, { floodingBand: band, isAlive: seatIsAlive }) || {};
+		const seats = Object.keys(found).filter(id => Array.isArray(found[id]) && found[id].length > 0);
+		if (seats.length === 0) return false;
+		// (a hold the per-battle cap leaves no room for changes nothing)
+		return seaPlan.clipHold(plan, state.holds || [], k, seats.length * plan.holdPerSeatMs) > 0;
+	}
+
 	function startSuddenDeath(battle, now) {
 		// (a v1 spiral sea cannot be halted: those battles keep their draw)
 		if (!planOf(battle) || battle.suddenDeath) return false;
 		const standing = standingKings(battle);
-		if (suddenDeath.dueToStart(battle, standing, (x, z) => sinkAtMs(battle, x, z), now) === null) return false;
+		const shared = suddenDeath.dueToStart(battle, standing, (x, z) => sinkAtMs(battle, x, z), now);
+		if (shared === null) return false;
+		if (tideHoldPending(battle, standing, shared)) return false;
 		const sd = suddenDeath.begin(battle, standing.map(s => s.seatId), now);
 		// The sea halts: every later sink time moves by the duration (and
 		// sea.seaClock reads it at the halt meanwhile).
@@ -1514,6 +1557,9 @@ function createBattleManager({ gameManager, aiRunner, broadcaster, persistence, 
 						console.log(`[Battle] ${battle.code}: the sea waited out ${Math.round(paused / 1000)}s of downtime`);
 					}
 				}
+				// The sea's clock lines up with `now` again: a second boot
+				// before any sea tick measures only its own downtime.
+				battle.seaSeenAt = now;
 			}
 			for (const seat of battle.seats) {
 				const record = World.getPlayer(seat.seatId);

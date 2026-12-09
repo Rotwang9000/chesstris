@@ -430,7 +430,7 @@ describe('the hold after a thaw (a few seconds frozen, then play)', () => {
 		for (const event of freeze.HOLD_ALLOWED_EVENTS) expect(socket.send([event, {}, () => {}])).toBe(true);
 
 		// A page arriving now is told how long is left.
-		expect(freeze.payload(now + 2000)).toMatchObject({ reason: 'thawing', resumeAt: now + THAW_HOLD_MS, resumeInMs: 3000 });
+		expect(freeze.payload(now + 2000)).toMatchObject({ reason: 'thawing', resumeAt: now + THAW_HOLD_MS, resumeInMs: THAW_HOLD_MS - 2000 });
 
 		jest.advanceTimersByTime(THAW_HOLD_MS - 1);
 		expect(freeze.isFrozen()).toBe(true);

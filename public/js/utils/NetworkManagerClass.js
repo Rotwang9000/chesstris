@@ -39,8 +39,10 @@ export const SLOW_RECONNECT_MS = 30000;
 // focus / visibilitychange / online retry at most this often.
 const RECONNECT_NUDGE_MIN_MS = 5000;
 // While the server restarts (it said `server_freeze`, js/ice/iceFreeze.js)
-// it will be back in seconds: try every second instead of backing off.
-export const URGENT_RECONNECT_MS = 1000;
+// it will be back in seconds: try twice a second instead of backing off.
+// (A page back sooner sees more of the hold's "Thawing in N…" count: at
+// one a second, players saw only 2–3 s of the 5.)
+export const URGENT_RECONNECT_MS = 500;
 const API_BASE_URL = '/api'; // Default to same-origin API
 const SOCKET_URL = ''; // Empty string means connect to the same server
 const POLL_INTERVAL = 5000; // 5 seconds
@@ -409,9 +411,19 @@ export default class NetworkManager {
 				}
 			} catch (error) {
 				console.error(`NetworkManager: Connection attempt ${attempt} failed:`, error);
-				
-				// Exponential backoff
-				const backoffTime = Math.min(1000 * Math.pow(2, attempt - 1), 10000);
+				// (the last one: nothing to wait for — the caller's next
+				// round is already its own wait)
+				if (attempt >= maxAttempts) {
+					console.error(`NetworkManager: Failed to connect after ${maxAttempts} attempts`);
+					return false;
+				}
+
+				// Exponential backoff — but not while the server is restarting
+				// (it said so: urgent), when it is back in moments and every
+				// second waited is a second less of the thaw's countdown.
+				const backoffTime = this._urgentReconnect
+					? URGENT_RECONNECT_MS
+					: Math.min(1000 * Math.pow(2, attempt - 1), 10000);
 				console.log(`NetworkManager: Retrying in ${backoffTime}ms...`);
 				
 				await new Promise(resolve => setTimeout(resolve, backoffTime));

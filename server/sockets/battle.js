@@ -28,7 +28,8 @@ function registerBattleHandlers(socket, ctx) {
 				mode: data?.mode,
 				// Normalised by the manager: only an exact 'viking' opts in.
 				edition: data?.edition,
-				// 'full' (default), 'half' or 'five' (server/battle/army.js).
+				// 'full', 'half' or 'five' (server/battle/army.js); left out,
+				// the mode's own (Quick: 'five', Tide: 'full').
 				army: data?.army,
 			});
 			if (result?.success && !player.isComputer) funnel.recordBattleJoin(playerId);
@@ -90,10 +91,9 @@ function registerBattleHandlers(socket, ctx) {
 			const result = battleManager.quickMatch({
 				playerId,
 				playerName: player.name || 'Player',
-				// Viking players are only paired with Viking players.
+				// Viking players are only paired with Viking players. (No army
+				// choice: quick match always deals Quick's own, 'five'.)
 				edition: data?.edition,
-				// 'full' (default), 'half' or 'five' (server/battle/army.js).
-				army: data?.army,
 			});
 			if (result?.success && !player.isComputer) funnel.recordBattleJoin(playerId);
 			if (typeof callback === 'function') callback(result);

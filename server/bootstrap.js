@@ -278,7 +278,17 @@ function bootstrap({ projectRoot = process.cwd() } = {}) {
 	// holdAfterThaw): frozen until then, then `server_resume` to every
 	// page. Otherwise at once. (The same array goes to the shutdown.)
 	const timers = [];
-	holdAfterThaw({ thaw, io, startPlay: () => { timers.push(...startServiceTimers(services)); } });
+	const held = holdAfterThaw({ thaw, io, startPlay: () => { timers.push(...startServiceTimers(services)); } });
+	// The hold counts from the thaw (every clock was moved by it there);
+	// pages can only see it once the server listens. Measured 2026-12-09:
+	// ~10 ms after the thaw, so pages see nearly all of it — say so if a
+	// slow boot ever eats a real part of it.
+	if (held) {
+		server.once('listening', () => {
+			const lag = Date.now() - (held.resumeAt - held.holdMs);
+			if (lag > 500) console.warn(`[Freeze] listening ${lag}ms after the thaw: pages see that much less of the ${held.holdMs}ms hold.`);
+		});
+	}
 	persistence.startAutoSave();
 
 	// ── Graceful shutdown: freeze, tell the pages, save, exit ───────────

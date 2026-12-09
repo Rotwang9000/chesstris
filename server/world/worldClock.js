@@ -77,8 +77,14 @@
 
 /** A frozen world thaws (clocks moved on) only if it was down less than this. */
 const THAW_GAP_CAP_MS = 30 * 60 * 1000;
-/** After a thaw, the realm stays frozen this long before play resumes. */
-const THAW_HOLD_MS = 5 * 1000;
+/**
+ * After a thaw, the realm stays frozen this long before play resumes.
+ * The owner asked for ~5 s that players can see; a page needs about
+ * half a second after the server listens to be back and told (it retries
+ * twice a second while frozen), so the hold is a little longer than the
+ * count it should show ("Thawing in 5…" on a typical page).
+ */
+const THAW_HOLD_MS = 5500;
 
 const PLAYER_FIELDS = Object.freeze([
 	'lastTetrominoPlacementAt', 'lastChessMoveAt', 'lastActiveAt', 'lastMoveTime',

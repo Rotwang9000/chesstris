@@ -72,7 +72,8 @@ function armyForNewBattle(mode, requested) {
 	return { army: defaultArmyForMode(mode), chosen: false };
 }
 
-/** Untrusted value → a known army (default full). */
+/** Untrusted value → a known army (unknown → full; new battles pick
+ * their mode's default first, see armyForNewBattle). */
 function normaliseArmy(value) {
 	const v = String(value || '').trim().toLowerCase();
 	return Object.prototype.hasOwnProperty.call(LAYOUTS, v) ? v : ARMIES.FULL;

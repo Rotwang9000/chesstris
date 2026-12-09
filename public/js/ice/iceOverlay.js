@@ -212,7 +212,11 @@ export function createIceOverlay(doc = typeof document !== 'undefined' ? documen
 			if (!doc) return;
 			const banner = doc.getElementById(BANNER_ID);
 			if (!banner) return;
-			banner.textContent = iceCountdownText(seconds);
+			const text = iceCountdownText(seconds);
+			// (an aria-live region: written only when the words change, so a
+			// screen reader says each second once, not four times)
+			if (banner.textContent === text) return;
+			banner.textContent = text;
 			// (the sea readout may have come or moved since the frost went on)
 			placeBanner(doc, banner);
 		},

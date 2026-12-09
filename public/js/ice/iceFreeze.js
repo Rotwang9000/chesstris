@@ -9,7 +9,7 @@
  *              input and no auto-fall (`gameState.frozen`), every local
  *              countdown held (check, sea, shelter) and no "Connection
  *              lost — reconnecting…" (the disconnect is expected).
- *              Reconnects are tried every second rather than backing off.
+ *              Reconnects are tried twice a second rather than backing off.
  *   holding  — (still frozen) back, but the server holds play a few
  *              seconds more (server/world/serverFreeze.js holdAfterThaw)
  *              so every page catches up first: the banner counts down
@@ -98,6 +98,7 @@ export function createIceController(deps) {
 	let disconnected = false;   // the socket went since the freeze
 	let reconnected = false;
 	let versionOk = false;
+	let reloading = false;      // reloading into the server's new build: stays frozen
 	let stateSeen = false;
 	let fallbackTimer = null;
 	let stateTimer = null;
@@ -184,7 +185,7 @@ export function createIceController(deps) {
 	 */
 	function noteBackOnline() {
 		reconnected = true;
-		if (!versionOk && !versionTimer) {
+		if (!versionOk && !versionTimer && !reloading) {
 			versionTimer = timers.setTimeout(() => { versionTimer = null; versionOk = true; maybeThaw(); }, VERSION_WAIT_MS);
 		}
 	}
@@ -200,7 +201,10 @@ export function createIceController(deps) {
 		if (isOffline()) return false;
 		if (state === 'frozen') {
 			// The hold after a thaw (server_freeze to a page arriving then).
-			if (Number(payload?.resumeInMs) > 0) {
+			// Marked by `resumeAt`, which a restart's freeze never carries:
+			// with 0 ms left (the resume is on its way) it is still the hold,
+			// not the server going down again.
+			if (Number(payload?.resumeAt) > 0 || Number(payload?.resumeInMs) > 0) {
 				startHold(payload.resumeInMs);
 				return true;
 			}
@@ -228,6 +232,7 @@ export function createIceController(deps) {
 		disconnected = false;
 		reconnected = false;
 		versionOk = false;
+		reloading = false;
 		stateSeen = false;
 		serverShiftMs = null;
 		if (gameState) gameState.frozen = true;
@@ -267,6 +272,7 @@ export function createIceController(deps) {
 	function noteConnect() {
 		if (state !== 'frozen' || !disconnected) return false;
 		reconnected = true;
+		if (reloading) return true;
 		// The server says which build it runs right after the handshake;
 		// an old one (or a dev page) may not: thaw without it.
 		versionTimer = clear(versionTimer);
@@ -283,9 +289,17 @@ export function createIceController(deps) {
 		const client = String(clientVersion || '');
 		const mismatch = !!(server && client && server !== client);
 		if (mismatch) {
-			let reloading = false;
-			try { reloading = reloadForNewBuild(server) === true; } catch (_e) { reloading = false; }
-			if (reloading) return true;      // stay frozen until the page goes
+			let reloadingNow = false;
+			try { reloadingNow = reloadForNewBuild(server) === true; } catch (_e) { reloadingNow = false; }
+			if (reloadingNow) {
+				// Stay frozen until the page goes: nothing (a resume, a
+				// version or board wait) may thaw this old build meanwhile.
+				// Only the fallback lifts it, if the reload never happens.
+				reloading = true;
+				versionTimer = clear(versionTimer);
+				stateTimer = clear(stateTimer);
+				return true;
+			}
 		}
 		versionTimer = clear(versionTimer);
 		versionOk = true;
@@ -331,7 +345,7 @@ export function createIceController(deps) {
 	}
 
 	function maybeThaw() {
-		if (state !== 'frozen' || !reconnected || !versionOk || holdUntil) return;
+		if (state !== 'frozen' || reloading || !reconnected || !versionOk || holdUntil) return;
 		if (stateSeen) { thaw(); return; }
 		if (!stateTimer) stateTimer = timers.setTimeout(() => { stateTimer = null; stateSeen = true; maybeThaw(); }, STATE_WAIT_MS);
 	}

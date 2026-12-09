@@ -340,8 +340,10 @@ export function updateNetworkStatus(status) {
 
 	if (!networkStatusElement) return;
 	// Frozen for a server restart (js/ice/): the ice banner says it all;
-	// an "error"/"Disconnected" pill beside it reads as something broken.
-	if (status !== 'connected' && gameState?.frozen) {
+	// an "error"/"Disconnected" pill beside it reads as something broken,
+	// and a "Connected ✓" one during the hold after it (covering the top
+	// buttons on a phone) as play being back when it is not yet.
+	if (gameState?.frozen) {
 		networkStatusElement.style.display = 'none';
 		lastNetworkStatus = null;
 		return;

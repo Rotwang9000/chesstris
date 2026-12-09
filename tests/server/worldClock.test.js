@@ -242,14 +242,14 @@ describe('thawWorld', () => {
 		const world = { ...emptyWorld(), players: { a: { lastActiveAt: T, shelteredUntil: T + 90000 } } };
 		const r = thawWorld(world, T, { now: T + 3500, log: l => lines.push(l) });
 		expect(r).toMatchObject({ thawed: true, gapMs: 3500 + THAW_HOLD_MS, rawGapMs: 3500, holdMs: THAW_HOLD_MS, shifted: 2 });
-		expect(lines).toEqual(['[Freeze] thawed after 3.5s; shifted 2 timers; resuming in 5.0s']);
+		expect(lines).toEqual([`[Freeze] thawed after 3.5s; shifted 2 timers; resuming in ${(THAW_HOLD_MS / 1000).toFixed(1)}s`]);
 		expect(lastThaw()).toMatchObject({
 			frozenAt: T, thawedAt: T + 3500, resumeAt: T + 3500 + THAW_HOLD_MS, gapMs: 3500 + THAW_HOLD_MS, overCap: false,
 		});
 	});
 
 	test('the hold: clocks move by the downtime and the hold, so at the resume all is as at the freeze', () => {
-		expect(THAW_HOLD_MS).toBe(5000);
+		expect(THAW_HOLD_MS).toBe(5500);
 		const frozenAt = T;
 		const world = { ...emptyWorld(), players: { a: { shelteredUntil: T + 60000 } } };
 		const bootAt = T + 9000;

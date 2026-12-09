@@ -1320,6 +1320,8 @@ export function setupNetworkEvents(hooks = {}) {
 	// (the pill under the title says the same as the toast: it kept
 	// "Network: Disconnected" up beside "Reconnected!")
 	NetworkManager.on('disconnect', () => {
+		// Gone again before the greeting: no "Reconnected!" while offline.
+		backToast.cancel();
 		updateNetworkStatus('disconnected');
 		// One notice per outage (utils/reconnectRecovery.js); the falling
 		// piece waits (gameLoop.js) rather than dropping into a refusal.

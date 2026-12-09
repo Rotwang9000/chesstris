@@ -80,7 +80,10 @@ export const BACK_TOAST_WAIT_MS = 1500;
  * @param {Object} deps
  * @param {Function} deps.show      (message, duration) => void
  * @param {Object} [deps.timers]    { setTimeout, clearTimeout }
- * @returns {{ defer: Function, flush: Function }}
+ * `cancel()` drops one still waiting (the connection went again before
+ * the greeting: "Reconnected!" would be said while offline).
+ *
+ * @returns {{ defer: Function, flush: Function, cancel: Function }}
  */
 export function createDeferredBackToast({
 	show,
@@ -101,5 +104,9 @@ export function createDeferredBackToast({
 		if (timer) timers.clearTimeout(timer);
 		timer = timers.setTimeout(flush, BACK_TOAST_WAIT_MS);
 	}
-	return { defer, flush };
+	function cancel() {
+		if (timer) { timers.clearTimeout(timer); timer = null; }
+		pending = null;
+	}
+	return { defer, flush, cancel };
 }

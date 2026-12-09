@@ -46,6 +46,9 @@ const HUD_ID = 'tetches-sea-hud';
 const SLOW_FRAME_MS = 120;   // HUD, warnings and edge; the block moves every frame
 const TILE_Y = 0.5;          // just above a cell's top face (cells are 0.94 high, centred on 0)
 const TILE_COLOUR = 0x2f9bff;
+/** Sudden death: the ground the sea takes next, marked steadily (no
+ * countdown flash — the sea holds still; under the 0.2 warning floor). */
+export const HELD_TILE_OPACITY = 0.16;
 const EDGE_Y = SEA_SURFACE_Y + 0.1;
 const EDGE_WIDTH = 0.14;
 const EDGE_COLOUR = 0xe8f6ff;
@@ -228,7 +231,11 @@ function hasGround(gameState, x, z) {
  * the whole band shimmers through its warning window and flashes in
  * the last `flashMs`.
  */
-function drawTiles(battle, now) {
+/**
+ * @param {boolean} [held] a sudden death holds the sea: the ground it
+ *   takes next is marked steadily, not flashed as about to go.
+ */
+function drawTiles(battle, now, held = false) {
 	const THREE = getTHREE();
 	const scene = getScene();
 	const gameState = getGameState();
@@ -257,6 +264,10 @@ function drawTiles(battle, now) {
 			mesh.renderOrder = 900;
 			group.add(mesh);
 			tiles.set(key, mesh);
+		}
+		if (held) {
+			mesh.material.opacity = HELD_TILE_OPACITY;
+			continue;
 		}
 		if (tide) {
 			// A slow shimmer travelling round the band, then a flash.
@@ -794,7 +805,9 @@ export function onServerUpdate(event) {
 	if (!detail.board) return;
 	cancelBoardRedraw();
 	if (!battle?.sea || (battle.id ?? battle.code ?? null) !== sunkThrough.battleId) return;
-	const now = seaClockNow(battle);
+	// (the drawn sea time, as the frame loop: held at the halt in a
+	// sudden death, so the rescan window lines up with what has sunk)
+	const now = seaDrawTime(battle.sea, seaClockNow(battle));
 	const path = pathAt(battle, now);
 	if (!path) return;
 	const back = Math.ceil(RESINK_WINDOW_MS / path.stepMs);
@@ -866,7 +879,7 @@ function frame() {
 				if (battle.edition === 'viking') keepClearOfActionStack(hud);
 			} else removeHud();
 		} catch (_e) { /* no document yet */ }
-		try { drawTiles(battle, seaNow); } catch (_e) { /* rendering not ready yet */ }
+		try { drawTiles(battle, seaNow, suddenDeathRunning(battle.sea, now)); } catch (_e) { /* rendering not ready yet */ }
 		try { drawEdge(battle, seaNow); } catch (_e) { /* rendering not ready yet */ }
 		if (tide) {
 			try { drawWallHint(battle, seaNow); } catch (_e) { /* rendering not ready yet */ }

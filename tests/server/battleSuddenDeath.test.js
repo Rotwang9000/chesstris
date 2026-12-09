@@ -13,6 +13,7 @@ const ChessManager = require('../../server/game/ChessManager');
 const TetrominoManager = require('../../server/game/TetrominoManager');
 const pieces = require('../../server/game/pieces');
 const sea = require('../../server/battle/sea');
+const ships = require('../../server/battle/ships');
 const suddenDeath = require('../../server/battle/suddenDeath');
 const { triageForSea, createAiActions } = require('../../server/ai/actions');
 const { createAiRunner } = require('../../server/ai/runner');
@@ -254,13 +255,12 @@ describe('BattleManager — sudden death', () => {
 		const battle = start();
 		const [a, b] = battle.seats;
 		const { t, now } = reachSuddenDeath(battle);
-		// Level armies: kings alone. (Untouched they need not be level: the
-		// 2-seat armies sit a column off being rotations of each other — the
-		// kings line up, the rest don't — so the sea may have taken
-		// different pieces from each side by now.)
-		for (const p of world().chessPieces.slice()) {
-			if (p.type !== 'KING') pieces.removePiece(world(), p, { reason: pieces.REMOVAL_REASONS.FELL_TO_WATER, silent: true });
-		}
+		// Untouched armies are level: every seat's army is an exact
+		// rotation of the others and so is the sea, so it has taken the
+		// same pieces from each side by now (and nobody moved or captured).
+		const material = suddenDeath.materialBySeat(world().chessPieces, [a.seatId, b.seatId]);
+		expect(material[a.seatId]).toBeGreaterThan(0);
+		expect(material[a.seatId]).toBe(material[b.seatId]);
 		const rev = battle.seaRev;
 		manager.seaTick({ now: now + 60000 });
 		expect(battle.status).toBe('active');
@@ -303,6 +303,71 @@ describe('BattleManager — sudden death', () => {
 		expect(sinkOf(battle, a)).toBe(t + 60000);
 	});
 
+	test('Tide: rowers who would shore the kings\' flood are waited for; sudden death only if the held flood still takes them together', () => {
+		const battle = start('tide');
+		const [a, b] = battle.seats;
+		const t = sinkOf(battle, a);
+		// The floods before the kings' come unshored…
+		const shoring = jest.spyOn(ships, 'shoringSeats').mockImplementation(() => ({}));
+		manager.seaTick({ now: t - 5000 });
+		expect(sinkOf(battle, a)).toBe(t);
+		// …then a longship of a's comes to lie against the wall.
+		shoring.mockImplementation(() => ({
+			[a.seatId]: [{ x: battle.centre.x, z: battle.centre.z - 20 }],
+		}));
+		for (let now = t - 4000; now < t; now += 200) manager.seaTick({ now });
+		expect(battle.suddenDeath).toBeUndefined();
+		expect(shoring).toHaveBeenCalled();
+
+		// The flood comes: its hold is decided, and the kings' flood is later.
+		manager.seaTick({ now: t });
+		const hold = battle.tide.holds[battle.tide.decided];
+		expect(hold).toBeGreaterThan(0);
+		expect(sinkOf(battle, a)).toBe(t + hold);
+		expect(sinkOf(battle, b)).toBe(t + hold);
+		expect(battle.suddenDeath).toBeUndefined();
+		expect(kingOf(a)).toBeDefined();
+
+		// Still together on the held flood: now sudden death.
+		manager.seaTick({ now: t + hold - 1000 });
+		expect(battle.suddenDeath).toMatchObject({ startedAt: t + hold - 1000, outcome: null });
+	});
+
+	test('Tide: nobody would shore it: sudden death starts as before', () => {
+		const battle = start('tide');
+		const t = sinkOf(battle, battle.seats[0]);
+		jest.spyOn(ships, 'shoringSeats').mockImplementation(() => ({}));
+		manager.seaTick({ now: t - 1000 });
+		expect(battle.suddenDeath).toMatchObject({ startedAt: t - 1000 });
+	});
+
+	test('Quick: ground that falls back onto a drowned square goes under again while the sea is halted', () => {
+		const battle = start();
+		const [a] = battle.seats;
+		const { now } = reachSuddenDeath(battle);
+		expect(battle.suddenDeath).toBeDefined();
+		const cells = world().board.cells;
+		// One square that went long ago, one that went in the last minute
+		// before the halt (the paused plan moved both on by the minute, so
+		// the recent one's sink time now reads as ahead of the wall clock).
+		const sunk = sea.cellsSunkBy(battle, battle.suddenDeath.endsAt);
+		const old = sunk.find(c => c.t < now + 60000 - 40000);
+		const recent = sunk.find(c => c.t > now + 60000 - 25000 && c.t < now + 60000 - 5000);
+		expect(old).toBeDefined();
+		expect(recent).toBeDefined();
+		for (const c of [old, recent]) {
+			expect(cells[`${c.x},${c.z}`]).toBeUndefined();
+			// Line-clear gravity drops a block back onto it.
+			cells[`${c.x},${c.z}`] = [{ type: 'tetromino', player: a.seatId }];
+		}
+		manager.seaTick({ now: now + 1000 });
+		expect(cells[`${old.x},${old.z}`]).toBeUndefined();
+		expect(cells[`${recent.x},${recent.z}`]).toBeUndefined();
+		// The sea itself stays halted: the kings' squares are still there.
+		expect(battle.status).toBe('active');
+		expect(kingOf(a)).toBeDefined();
+	});
+
 	test('a restart: saved with the battle, and its clock waits with the sea', () => {
 		const battle = start();
 		const { t, now } = reachSuddenDeath(battle);
@@ -319,6 +384,16 @@ describe('BattleManager — sudden death', () => {
 		manager.seaTick({ now: now + 75000 });
 		expect(battle.status).toBe('active');
 		expect(battle.suddenDeath.outcome).toBeNull();
+	});
+
+	test('two boots with no sea tick between: the second waits out only its own downtime', () => {
+		const battle = start();
+		const { t, now } = reachSuddenDeath(battle);
+		manager.seaTick({ now: now + 10000 });
+		manager.init({ now: now + 30000 });                // down 20 s
+		manager.init({ now: now + 37000 });                // down again 7 s, before any tick
+		expect(battle.suddenDeath.endsAt).toBe(now + 60000 + 27000);
+		expect(sinkOf(battle, battle.seats[0])).toBe(t + 60000 + 27000);
 	});
 
 	test('the halted sea keeps the ground it took: drowned squares stay water for placement and Tide\'s wall', () => {
