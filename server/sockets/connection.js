@@ -22,6 +22,9 @@ const { registerStateHandlers } = require('./state');
 const { registerSpectateHandlers } = require('./spectate');
 const { registerLifecycleHandlers } = require('./lifecycle');
 const { attachPacketShape } = require('./packetShape');
+const freeze = require('../world/freeze');
+const { attachFreezeGuard } = freeze;
+const { thawNotice } = require('../world/worldClock');
 const {
 	SESSION_COOKIE,
 	bindNewSecret,
@@ -84,6 +87,18 @@ function createConnectionHandler(services) {
 		attachSocketRateLimit(socket);
 		// Strip junk trailing args so `callback` is a function or undefined.
 		attachPacketShape(socket);
+		// A server freezing for a restart refuses game actions
+		// (world/freeze.js); a page arriving now turns to ice at once.
+		attachFreezeGuard(socket);
+		if (freeze.isFrozen()) {
+			try { socket.emit('server_freeze', freeze.payload()); } catch (_e) { /* closing */ }
+		}
+		// Back from a restart: how far the play clocks moved (a page still
+		// frozen moves its held countdowns by the same).
+		const thaw = thawNotice();
+		if (thaw) {
+			try { socket.emit('server_thaw', thaw); } catch (_e) { /* closing */ }
+		}
 
 		socket.emit('player_id', playerId);
 		// The session secret is only sent when one was just issued (new

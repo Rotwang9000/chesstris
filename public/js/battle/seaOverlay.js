@@ -499,6 +499,13 @@ function frame() {
 		stopSeaOverlay();
 		return;
 	}
+	// Frozen for a server restart (js/ice/): the sea, its block and its
+	// clock hold still; the server pauses the sea itself and the thaw's
+	// snapshot carries on from there.
+	if (gameState.frozen) {
+		rafId = requestAnimationFrame(frame);
+		return;
+	}
 	const now = serverNow(battle);
 	// Each part on its own: one failing (rendering not ready yet) must
 	// not freeze the others.

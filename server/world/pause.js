@@ -87,6 +87,15 @@ function createPauseService({ io = null, broadcaster = null, persistence = null 
 		}
 	}
 
+	function armAutoResume(playerId, ms) {
+		clearAutoResume(playerId);
+		const handle = setTimeout(() => {
+			resume(playerId, { reason: 'auto_timeout' });
+		}, Math.max(0, ms));
+		if (typeof handle.unref === 'function') handle.unref();
+		autoResumeTimers.set(playerId, handle);
+	}
+
 	function pause(playerId) {
 		const player = World.getPlayer(playerId);
 		if (!player) return { ok: false, error: 'player_not_found' };
@@ -113,12 +122,7 @@ function createPauseService({ io = null, broadcaster = null, persistence = null 
 		state.usesRemaining = Math.max(0, state.usesRemaining - 1);
 		player.paused = true;
 
-		const cap = Math.min(PAUSE_AUTO_RESUME_MS, remainingBudget);
-		const handle = setTimeout(() => {
-			resume(playerId, { reason: 'auto_timeout' });
-		}, cap);
-		if (typeof handle.unref === 'function') handle.unref();
-		autoResumeTimers.set(playerId, handle);
+		armAutoResume(playerId, Math.min(PAUSE_AUTO_RESUME_MS, remainingBudget));
 
 		if (persistence) persistence.markDirty();
 		World.markDirty();
@@ -176,12 +180,40 @@ function createPauseService({ io = null, broadcaster = null, persistence = null 
 		for (const playerId of autoResumeTimers.keys()) clearAutoResume(playerId);
 	}
 
+	/**
+	 * Boot after a freeze (world/freeze.js): a pause that was running
+	 * was saved as it stood (its pausedAt moved on by the time the
+	 * server was down, world/worldClock.js). Re-arm its auto-resume for
+	 * what is left of it, or end it now if nothing is.
+	 * @returns {string[]} the players still paused
+	 */
+	function rehydrate() {
+		const kept = [];
+		const world = World.getWorld();
+		for (const player of Object.values((world && world.players) || {})) {
+			const state = player && player.pauseState;
+			if (!state || !state.active) continue;
+			player.paused = true;
+			const budget = PAUSE_MAX_TOTAL_MS - (Number(state.totalPausedMs) || 0);
+			const cap = Math.min(PAUSE_AUTO_RESUME_MS, budget);
+			const left = cap - Math.max(0, nowMs() - (Number(state.pausedAt) || nowMs()));
+			if (left <= 0) {
+				resume(player.id, { reason: 'auto_timeout' });
+				continue;
+			}
+			armAutoResume(player.id, left);
+			kept.push(player.id);
+		}
+		return kept;
+	}
+
 	return {
 		pause,
 		resume,
 		getStatus,
 		resetUsage,
 		shutdown,
+		rehydrate,
 		PAUSE_MAX_USES,
 		PAUSE_MAX_TOTAL_MS,
 		PAUSE_AUTO_RESUME_MS,

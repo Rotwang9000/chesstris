@@ -32,6 +32,16 @@ export function shelterClockText(ms) {
 
 const clock = { endsAt: 0, startedAt: 0, timer: null, getState: null };
 
+/**
+ * Thawed after a server restart: the shelter clock was held, so it ends
+ * that much later (the server moved `shelteredUntil` on by the same).
+ */
+export function holdShelterClock(frozenForMs) {
+	if (!clock.endsAt || !(frozenForMs > 0)) return;
+	clock.endsAt += frozenForMs;
+	clock.startedAt += frozenForMs;
+}
+
 function localRecord(gameState) {
 	const id = gameState?.localPlayerId;
 	const players = gameState?.players;
@@ -67,6 +77,9 @@ export function endShelterClock() {
 /** One tick: redraw, or end when the time is up or the server says it is over. */
 export function tickShelterClock(now = Date.now()) {
 	if (!clock.endsAt) return false;
+	// Frozen for a server restart (js/ice/): the shelter is held too.
+	const st = clock.getState ? clock.getState() : null;
+	if (st && st.frozen) return true;
 	const left = clock.endsAt - now;
 	const rec = localRecord(clock.getState ? clock.getState() : null);
 	const serverSaysOver = rec && rec.sheltered === false && now - clock.startedAt >= TRUST_FLAG_AFTER_MS;

@@ -97,6 +97,14 @@ const SIMPLE_FORWARD_EVENTS = Object.freeze([
 	'battle_cancelled',
 	// World-wide announcement toasts (e.g. battle winners).
 	'server_toast',
+	// The server is about to restart: the realm turns to ice (js/ice/).
+	'server_freeze',
+	// …and back: how far it moved the play clocks (sent on reconnect).
+	'server_thaw',
+	// The build the server runs (sent on every connect). Never forwarded
+	// before 2026-12-09, so the "newer version" check never ran; a frozen
+	// page reloads into the new build on it (js/ice/iceFreeze.js).
+	'server_version',
 ]);
 
 /**

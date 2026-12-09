@@ -16,7 +16,7 @@
  * has already sent its placement-callback so the player isn't kept
  * waiting on the network round-trip. Other socket handlers continue
  * to run normally during the flash window (JavaScript is
- * single-threaded; only the `await sleep` yields).
+ * single-threaded; only the flash pause yields).
  */
 
 const World = require('../world/World');
@@ -33,10 +33,6 @@ const MAX_CASCADE_ITERATIONS = 8;
 const CAP_LOG_COOLDOWN_MS = 60 * 1000;
 const _lastCapLogAt = new Map();
 
-function sleep(ms) {
-	return new Promise(resolve => setTimeout(resolve, ms));
-}
-
 function createLineClearService({ io, gameManager, broadcaster, integrityService, persistence, activityLog = null }) {
 	if (!io) throw new Error('createLineClearService: io required');
 	if (!gameManager) throw new Error('createLineClearService: gameManager required');
@@ -45,6 +41,20 @@ function createLineClearService({ io, gameManager, broadcaster, integrityService
 	if (!persistence) throw new Error('createLineClearService: persistence required');
 
 	const boardManager = gameManager.boardManager;
+
+	// A server freeze (world/freeze.js) cuts every flash short: the
+	// cascade in flight finishes at once, so the save never holds lines
+	// that were flashed but not yet cleared.
+	const hurrying = { on: false, wake: new Set() };
+	function flashPause(ms) {
+		if (hurrying.on) return Promise.resolve();
+		return new Promise((resolve) => {
+			let timer = null;
+			const done = () => { clearTimeout(timer); hurrying.wake.delete(done); resolve(); };
+			timer = setTimeout(done, ms);
+			hurrying.wake.add(done);
+		});
+	}
 
 	function recordRowsCleared(world, playerId, applied) {
 		if (!activityLog) return;
@@ -165,7 +175,7 @@ function createLineClearService({ io, gameManager, broadcaster, integrityService
 					durationMs: FLASH_DURATION_MS,
 					iteration: iterations,
 				});
-				await sleep(FLASH_DURATION_MS);
+				await flashPause(FLASH_DURATION_MS);
 
 				// The board can change during the flash window (another
 				// player's move, or someone pausing mid-flash). Re-scan
@@ -273,9 +283,26 @@ function createLineClearService({ io, gameManager, broadcaster, integrityService
 		return { rows: allRows, cols: allCols, iterations, settleOutcomes: allSettleOutcomes };
 	}
 
+	/**
+	 * Server freeze: finish every cascade in flight now (no more flash
+	 * pauses) and resolve when they have all settled, or after `capMs`.
+	 * @returns {Promise<boolean>} true if everything settled in time
+	 */
+	function settleNow({ capMs = 1500 } = {}) {
+		hurrying.on = true;
+		for (const wake of [...hurrying.wake]) wake();
+		const tails = [...cascadeTails.values()];
+		if (tails.length === 0) return Promise.resolve(true);
+		let timer = null;
+		const cap = new Promise(resolve => { timer = setTimeout(() => resolve(false), capMs); });
+		return Promise.race([Promise.all(tails).then(() => true), cap])
+			.finally(() => clearTimeout(timer));
+	}
+
 	return {
 		runCascade,
 		runImmediate,
+		settleNow,
 		FLASH_DURATION_MS,
 		MAX_CASCADE_ITERATIONS,
 	};

@@ -38,6 +38,9 @@ const RECONNECT_BASE_DELAY_MS = 2000;
 export const SLOW_RECONNECT_MS = 30000;
 // focus / visibilitychange / online retry at most this often.
 const RECONNECT_NUDGE_MIN_MS = 5000;
+// While the server restarts (it said `server_freeze`, js/ice/iceFreeze.js)
+// it will be back in seconds: try every second instead of backing off.
+export const URGENT_RECONNECT_MS = 1000;
 const API_BASE_URL = '/api'; // Default to same-origin API
 const SOCKET_URL = ''; // Empty string means connect to the same server
 const POLL_INTERVAL = 5000; // 5 seconds
@@ -162,7 +165,8 @@ export default class NetworkManager {
 		const now = Date.now();
 		if (this.state.reconnectAttempts > 0) {
 			const timeSinceLastReconnect = now - this.state.lastReconnectTime;
-			const minReconnectInterval = Math.min(1000 * Math.pow(2, this.state.reconnectAttempts - 1), MAX_RECONNECT_INTERVAL_MS);
+			const backoff = Math.min(1000 * Math.pow(2, this.state.reconnectAttempts - 1), MAX_RECONNECT_INTERVAL_MS);
+			const minReconnectInterval = this._urgentReconnect ? Math.min(backoff, URGENT_RECONNECT_MS) : backoff;
 			
 			if (timeSinceLastReconnect < minReconnectInterval) {
 				const waitTime = minReconnectInterval - timeSinceLastReconnect;
@@ -1278,9 +1282,10 @@ export default class NetworkManager {
 		if (this._reconnectTimer) return; // a round is already waiting
 		const attempt = (this._reconnectRound || 0) + 1;
 		this._reconnectRound = attempt;
-		const delay = attempt > FAST_RECONNECT_ROUNDS
-			? SLOW_RECONNECT_MS
-			: Math.min(RECONNECT_BASE_DELAY_MS * Math.pow(1.5, attempt - 1), SLOW_RECONNECT_MS);
+		const delay = this._urgentReconnect ? URGENT_RECONNECT_MS
+			: attempt > FAST_RECONNECT_ROUNDS
+				? SLOW_RECONNECT_MS
+				: Math.min(RECONNECT_BASE_DELAY_MS * Math.pow(1.5, attempt - 1), SLOW_RECONNECT_MS);
 		console.log(`NetworkManager: Reconnecting in ${Math.round(delay)}ms (round ${attempt})`);
 		this._reconnectTimer = setTimeout(() => {
 			this._reconnectTimer = null;
@@ -1297,6 +1302,22 @@ export default class NetworkManager {
 				this._retryReconnect();
 			});
 		}, delay);
+	}
+
+	/**
+	 * The server is restarting and will be back in seconds (it said so:
+	 * `server_freeze`): reconnect every URGENT_RECONNECT_MS while on, and
+	 * a round already waiting out a longer backoff is brought forward.
+	 * @param {boolean} on
+	 */
+	setUrgentReconnect(on) {
+		this._urgentReconnect = !!on;
+		if (on && this._reconnectTimer && this._reconnectWanted) {
+			clearTimeout(this._reconnectTimer);
+			this._reconnectTimer = null;
+			this._reconnectRound = Math.max(0, (this._reconnectRound || 1) - 1);
+			this.scheduleReconnect();
+		}
 	}
 
 	/** @private */

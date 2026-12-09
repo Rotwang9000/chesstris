@@ -22,6 +22,7 @@ import { updateAwaitingPromotionHalos } from './updateChessPieces.js';
 import { applyDistanceCulling } from './distanceCulling.js';
 import { animateShips } from './viking/shipRenderer.js';
 import { updateVikingTheme } from './viking/theme.js';
+import { ice } from './ice/index.js';
 import { adaptNearPlane } from './cameraNear.js';
 import { updateThreatBeacons } from './threatBeacon.js';
 
@@ -274,7 +275,8 @@ function tickTetrominoAutoFall() {
 	// Offline: a drop can't reach the server, so the piece waits in the
 	// air instead of falling into a refusal (and a new piece, and
 	// another refusal…) every few seconds until the connection is back.
-	if (gameState.connectionLost) return false;
+	// Frozen for a server restart (js/ice/): the same, until the thaw.
+	if (gameState.connectionLost || gameState.frozen) return false;
 	// Freeze auto-fall while the local player is the defender in a
 	// pending Check — they need their attention on the chess board,
 	// not on a piece dropping out from under them. The attacker and
@@ -479,7 +481,7 @@ function animate(time) {
 					if (typeof sceneModule.animateSkyDecorations === 'function') sceneModule.animateSkyDecorations(scene);
 					// The sea follows the camera target so remote battle
 					// arenas (thousands of cells out) still sit on water.
-					if (typeof sceneModule.updateWaterPlane === 'function') {
+					if (typeof sceneModule.updateWaterPlane === 'function' && !gameState.frozen) {
 						sceneModule.updateWaterPlane(scene, getControls()?.target);
 					}
 				}
@@ -547,9 +549,11 @@ function animate(time) {
 		// Viking edition: longships ride the sea and carry their
 		// passengers (no-op without ships), and the fjord dresses the
 		// scene for a Viking battle (no-op otherwise).
-		try { animateShips(scene, gameState, sinceLastFrameMs); }
+		// (frozen for a server restart, js/ice/: the ships and the
+		// Viking sea hold still; their clock skips the frozen time)
+		try { if (!gameState.frozen) animateShips(scene, gameState, sinceLastFrameMs); }
 		catch (e) { console.error('Ship animation failed:', e); }
-		try { updateVikingTheme(scene, gameState, time); }
+		try { updateVikingTheme(scene, gameState, ice().animTime(time)); }
 		catch (e) { console.error('Viking theme failed:', e); }
 
 		if (!skipNonEssentialThisFrame
@@ -593,7 +597,7 @@ function animate(time) {
 				lastLODUpdate = time;
 				if (typeof animateClouds === 'function') animateClouds(scene);
 				if (typeof sceneModule.animateFloatingIslands === 'function') sceneModule.animateFloatingIslands(scene);
-				if (typeof sceneModule.updateWaterPlane === 'function') {
+				if (typeof sceneModule.updateWaterPlane === 'function' && !gameState.frozen) {
 					sceneModule.updateWaterPlane(scene, getControls()?.target);
 				}
 			}

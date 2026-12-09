@@ -47,6 +47,7 @@ import {
 	outcomesWithUnclaimedLanded,
 } from '../wingAnimations.js';
 import { noteConnectionLost, recoverAfterReconnect } from '../utils/reconnectRecovery.js';
+import { ice } from '../ice/index.js';
 import { cancelSkipChessTimer, cancelSkipDropTimer } from '../skipChessButton.js';
 import { updateNextPieceHint } from '../tetromino/nextPiece.js';
 import { getChessPiecesGroup, getCamera } from '../gameContext.js';
@@ -898,6 +899,19 @@ export function setupNetworkEvents(hooks = {}) {
 			state.players = normalisePlayersArrayToMap(payload.players);
 		}
 		dispatchGameUpdate(state);
+		// Back from a restart with the board re-synced: time to thaw.
+		ice().noteServerState();
+	});
+
+	// The server is about to restart (server/world/serverFreeze.js): the
+	// realm turns to ice until it is back (js/ice/iceFreeze.js).
+	NetworkManager.on('server_freeze', (payload) => {
+		try { ice().freeze(payload); }
+		catch (err) { console.warn('server_freeze handler failed:', err); }
+	});
+	NetworkManager.on('server_thaw', (payload) => {
+		try { ice().noteServerThaw(payload); }
+		catch (err) { console.warn('server_thaw handler failed:', err); }
 	});
 
 	NetworkManager.on('game_update', (payload) => {
@@ -911,6 +925,7 @@ export function setupNetworkEvents(hooks = {}) {
 			state.players = normalisePlayersArrayToMap(state.players);
 		}
 
+		if (state.fullUpdate !== false) ice().noteServerState();
 		if (state.fullUpdate === false && Array.isArray(state.boardChanges)) {
 			applyBoardDelta(state);
 			dispatchGameUpdate({ ...state, board: gameState.board });
@@ -953,6 +968,9 @@ export function setupNetworkEvents(hooks = {}) {
 		try {
 			const serverVersion = String(payload?.bundleVersion || '');
 			const clientVersion = String(window.__BUNDLE_VERSION__ || '');
+			// Back from a restart while frozen: a new build reloads the
+			// page, still frozen, instead of this banner (js/ice/).
+			if (ice().noteServerVersion(serverVersion, clientVersion)) return;
 			if (!serverVersion || !clientVersion) return;
 			if (serverVersion === clientVersion) return;
 			// Battles lazy-load the Viking chunk from the server's
@@ -1276,7 +1294,9 @@ export function setupNetworkEvents(hooks = {}) {
 		updateNetworkStatus('disconnected');
 		// One notice per outage (utils/reconnectRecovery.js); the falling
 		// piece waits (gameLoop.js) rather than dropping into a refusal.
-		noteConnectionLost(gameState, { toast: showToastMessage });
+		// Frozen for a restart, the drop was expected: no notice (js/ice/).
+		const expected = ice().noteDisconnect();
+		noteConnectionLost(gameState, { toast: expected ? null : showToastMessage });
 	});
 
 	NetworkManager.on('connect', () => {
@@ -1285,12 +1305,14 @@ export function setupNetworkEvents(hooks = {}) {
 			gameState.connectionLost = false;
 		} else {
 			updateNetworkStatus('connected');
+			// Frozen: the thaw is the "we're back" (no "Reconnected!").
+			ice().noteConnect();
 			// Drop what the dead connection left half-done; a battle asks
 			// for a full snapshot (its updates are deltas, and everything
 			// that changed while we were away — a whole server restart's
 			// worth — would otherwise never reach this page).
 			recoverAfterReconnect(gameState, {
-				toast: showToastMessage,
+				toast: ice().isIced() ? null : showToastMessage,
 				requestFullState: () => NetworkManager.requestFullState(),
 				clearInFlightMove,
 				clearAirbornePieces,
