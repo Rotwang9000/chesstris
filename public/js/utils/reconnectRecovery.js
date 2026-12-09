@@ -47,6 +47,10 @@ export function recoverAfterReconnect(gameState, deps = {}) {
 	const wasLost = gameState.connectionLost === true;
 	out.wasLost = wasLost;
 	gameState.connectionLost = false;
+	// NetworkManager.initialize() re-emits 'connect' on an already-live
+	// socket (PLAY, lite mode, world preview). Nothing was lost then, and
+	// clearing the flags would let a second drop race one in flight.
+	if (!wasLost) return out;
 	// A drop or move sent on the dead socket was failed when it went
 	// (NetworkManager.failPendingRequests); these flags must not
 	// outlive it and refuse the next one.

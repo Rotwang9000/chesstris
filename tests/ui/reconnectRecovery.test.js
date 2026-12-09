@@ -140,6 +140,17 @@ describe('one notice each way, and a clean slate on the way back', () => {
 		expect(deps.requestFullState).not.toHaveBeenCalled();
 		expect(deps.toast).not.toHaveBeenCalled();
 	});
+
+	test('a repeat "connect" with no outage leaves a drop in flight alone', () => {
+		const gameState = { activeBattle: { id: 'b1' }, isSubmittingTetrominoPlacement: true, processingMove: true };
+		const deps = { requestFullState: jest.fn(), clearInFlightMove: jest.fn(), clearAirbornePieces: jest.fn() };
+		recoverAfterReconnect(gameState, deps);
+		expect(gameState.isSubmittingTetrominoPlacement).toBe(true);
+		expect(gameState.processingMove).toBe(true);
+		expect(deps.clearInFlightMove).not.toHaveBeenCalled();
+		expect(deps.clearAirbornePieces).not.toHaveBeenCalled();
+		expect(deps.requestFullState).not.toHaveBeenCalled();
+	});
 });
 
 describe('repeats of one notice', () => {
