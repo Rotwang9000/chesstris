@@ -9,6 +9,13 @@
 
 export const ICE_BANNER_TEXT = '❄ The realm is frozen for a moment — back shortly';
 
+/** The banner during the hold after a restart (null: the plain banner). */
+export function iceCountdownText(seconds) {
+	if (seconds === null || seconds === undefined) return ICE_BANNER_TEXT;
+	const n = Math.max(0, Math.ceil(Number(seconds) || 0));
+	return n > 0 ? `❄ Thawing in ${n}…` : '❄ Thawing…';
+}
+
 const OVERLAY_ID = 'ice-frost';
 const BANNER_ID = 'ice-banner';
 const STYLE_ID = 'ice-frost-style';
@@ -140,6 +147,15 @@ export function createIceOverlay(doc = typeof document !== 'undefined' ? documen
 			if (banner) { banner.classList.remove('ice-on'); banner.classList.add('ice-thawing'); }
 			if (removeTimer) clearTimeout(removeTimer);
 			removeTimer = setTimeout(remove, ms);
+		},
+		/**
+		 * The hold after a restart: `seconds` left ("❄ Thawing in 3…"),
+		 * 0 for "❄ Thawing…", null for the plain frozen banner.
+		 */
+		setCountdown(seconds) {
+			if (!doc) return;
+			const banner = doc.getElementById(BANNER_ID);
+			if (banner) banner.textContent = iceCountdownText(seconds);
 		},
 		remove,
 		isShown() { return !!(doc && doc.getElementById(OVERLAY_ID)); },

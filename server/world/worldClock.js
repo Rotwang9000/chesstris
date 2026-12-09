@@ -60,12 +60,23 @@
  *     stowedKingdom / dormantSince, createdAt / updatedAt of the world.
  *   In-memory clocks (ghost sweep, lone-king, home-zone idle maps):
  *     they start afresh with the process.
+ *
+ * The hold (THAW_HOLD_MS): the server stays frozen for a few seconds
+ * after it is back (serverFreeze.holdAfterThaw), so every page has
+ * reconnected, reloaded into a new build if there is one, and re-synced
+ * its board before anything moves, and the players see a countdown
+ * rather than being dropped straight back in. The clocks move by the
+ * downtime PLUS the hold, so at the resume everything stands exactly
+ * where it stood at the freeze. A world down longer than the cap (or
+ * whose thaw failed) simply resumes: no shift, no hold.
  */
 
 'use strict';
 
 /** A frozen world thaws (clocks moved on) only if it was down less than this. */
 const THAW_GAP_CAP_MS = 30 * 60 * 1000;
+/** After a thaw, the realm stays frozen this long before play resumes. */
+const THAW_HOLD_MS = 5 * 1000;
 
 const PLAYER_FIELDS = Object.freeze([
 	'lastTetrominoPlacementAt', 'lastChessMoveAt', 'lastActiveAt', 'lastMoveTime',
@@ -206,24 +217,39 @@ function shiftWorldClocks(world, gapMs) {
 
 /**
  * Boot: thaw the restored world if its save was a freeze.
- * @returns {{ thawed: boolean, gapMs: number, rawGapMs: number, overCap: boolean, shifted: number, fields: Object }}
+ *
+ * The clocks move by the downtime plus `holdMs` (the realm stays frozen
+ * that long after boot; see the header), so `gapMs` is the whole shift
+ * and `resumeAt` the moment play resumes. Over the cap: no shift and no
+ * hold (`holdMs` 0, `resumeAt` = now).
+ *
+ * @returns {{ thawed: boolean, gapMs: number, rawGapMs: number, overCap: boolean,
+ *   holdMs: number, resumeAt: number, shifted: number, fields: Object }}
  */
-function thawWorld(world, frozenAt, { now = Date.now(), capMs = THAW_GAP_CAP_MS, log = null } = {}) {
+function thawWorld(world, frozenAt, { now = Date.now(), capMs = THAW_GAP_CAP_MS, holdMs = THAW_HOLD_MS, log = null } = {}) {
 	const gap = thawGap(frozenAt, now, capMs);
-	const result = { thawed: false, ...gap, shifted: 0, fields: {} };
+	const result = { thawed: false, ...gap, holdMs: 0, resumeAt: now, shifted: 0, fields: {} };
 	if (!(Number(frozenAt) > 0)) return result;
-	if (gap.gapMs > 0) {
-		const shift = shiftWorldClocks(world, gap.gapMs);
+	const hold = gap.overCap ? 0 : Math.max(0, Math.round(Number(holdMs) || 0));
+	const shiftBy = gap.overCap ? 0 : gap.gapMs + hold;
+	result.gapMs = shiftBy;
+	result.holdMs = hold;
+	result.resumeAt = now + hold;
+	if (shiftBy > 0) {
+		const shift = shiftWorldClocks(world, shiftBy);
 		result.thawed = true;
 		result.shifted = shift.shifted;
 		result.fields = shift.fields;
 	}
-	_lastThaw = { frozenAt: Number(frozenAt), thawedAt: now, gapMs: gap.gapMs, rawGapMs: gap.rawGapMs, overCap: gap.overCap };
+	_lastThaw = {
+		frozenAt: Number(frozenAt), thawedAt: now, resumeAt: now + hold, holdMs: hold,
+		gapMs: shiftBy, rawGapMs: gap.rawGapMs, overCap: gap.overCap,
+	};
 	if (typeof log === 'function') {
 		const secs = (gap.rawGapMs / 1000).toFixed(1);
 		log(gap.overCap
 			? `[Freeze] frozen ${secs}s ago (over the ${Math.round(capMs / 60000)} min cap); the world simply resumes`
-			: `[Freeze] thawed after ${secs}s; shifted ${result.shifted} timers`);
+			: `[Freeze] thawed after ${secs}s; shifted ${result.shifted} timers; resuming in ${(hold / 1000).toFixed(1)}s`);
 	}
 	return result;
 }
@@ -243,17 +269,27 @@ const THAW_NOTICE_MS = 5 * 60 * 1000;
  * What a page reconnecting after a restart is told (`server_thaw`): how
  * far the play clocks moved, so its held countdowns (the shelter) move
  * by the server's gap rather than by however long the page itself
- * happened to stay frozen. Null when there was no recent thaw.
- * @returns {{ frozenAt: number, thawedAt: number, gapMs: number } | null}
+ * happened to stay frozen; and, during the hold, how long until play
+ * resumes (`resumeInMs`, relative: the page's own clock may be off).
+ * Null when there was no recent thaw.
+ * @returns {{ frozenAt: number, thawedAt: number, gapMs: number, resumeAt: number, resumeInMs: number } | null}
  */
 function thawNotice(now = Date.now(), windowMs = THAW_NOTICE_MS) {
 	if (!_lastThaw) return null;
 	if (!(now - _lastThaw.thawedAt <= windowMs)) return null;
-	return { frozenAt: _lastThaw.frozenAt, thawedAt: _lastThaw.thawedAt, gapMs: _lastThaw.gapMs };
+	const resumeAt = Number.isFinite(_lastThaw.resumeAt) ? _lastThaw.resumeAt : _lastThaw.thawedAt;
+	return {
+		frozenAt: _lastThaw.frozenAt,
+		thawedAt: _lastThaw.thawedAt,
+		gapMs: _lastThaw.gapMs,
+		resumeAt,
+		resumeInMs: Math.max(0, resumeAt - now),
+	};
 }
 
 module.exports = {
 	THAW_GAP_CAP_MS,
+	THAW_HOLD_MS,
 	THAW_NOTICE_MS,
 	thawNotice,
 	PLAYER_FIELDS,

@@ -913,6 +913,11 @@ export function setupNetworkEvents(hooks = {}) {
 		try { ice().noteServerThaw(payload); }
 		catch (err) { console.warn('server_thaw handler failed:', err); }
 	});
+	// …and the hold after it is over: play resumes (serverFreeze.holdAfterThaw).
+	NetworkManager.on('server_resume', () => {
+		try { ice().noteServerResume(); }
+		catch (err) { console.warn('server_resume handler failed:', err); }
+	});
 
 	NetworkManager.on('game_update', (payload) => {
 		const state = payload?.state || payload;

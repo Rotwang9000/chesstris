@@ -18,7 +18,7 @@
 'use strict';
 
 const freeze = require('./freeze');
-const { thawWorld } = require('./worldClock');
+const { thawWorld, THAW_HOLD_MS } = require('./worldClock');
 
 const FLUSH_MS = 300;
 const CASCADE_CAP_MS = 1500;
@@ -160,12 +160,14 @@ function createFreezeShutdown(deps) {
  * @param {Function} [deps.log]
  * @param {Function} [deps.warn]
  * @param {Function} [deps.thaw]         thawWorld (tests)
+ * @param {number} [deps.holdMs]        the hold after the thaw (worldClock.THAW_HOLD_MS)
  * @returns {{ thaw: Object|null, pausesKept: string[], pausesEnded: string[] } | null}
  *   null when the save was not a freeze
  */
 function thawAfterRestart({
 	snapshot, World, pauseService, persistence = null,
 	now = Date.now(),
+	holdMs = THAW_HOLD_MS,
 	log = (...args) => console.log(...args),
 	warn = (...args) => console.warn(...args),
 	thaw = thawWorld,
@@ -175,7 +177,7 @@ function thawAfterRestart({
 
 	let result = null;
 	try {
-		result = thaw(World.getWorld(), frozenAt, { now, log: (line) => log(line) });
+		result = thaw(World.getWorld(), frozenAt, { now, holdMs, log: (line) => log(line) });
 	} catch (err) {
 		warn('[Freeze] thaw failed; the world resumes as saved:', err && err.message);
 	}
@@ -198,9 +200,60 @@ function thawAfterRestart({
 	return out;
 }
 
+/**
+ * The hold after a thaw (worldClock.THAW_HOLD_MS): the realm stays
+ * frozen a few seconds after boot, so pages reconnect (or reload into
+ * the new build) and re-sync before anything moves, and the players see
+ * it coming (the page counts down). The thaw already moved every play
+ * clock by the hold as well, so at the resume all stands as it did at
+ * the freeze.
+ *
+ * Frozen meanwhile (world/freeze.js): play actions are refused (re-joins
+ * are let in) and the AI idles. `startPlay` (the service timers) runs
+ * only at the resume. Then every page is told `server_resume`.
+ *
+ * No hold (not a freeze, over the cap, the thaw failed): `startPlay`
+ * runs at once.
+ *
+ * @param {Object} deps
+ * @param {Object|null} deps.thaw      worldClock.thawWorld result (thawAfterRestart().thaw)
+ * @param {Function} deps.startPlay
+ * @param {Object} [deps.io]           socket.io server
+ * @param {number} [deps.now]
+ * @param {Function} [deps.setTimer]   setTimeout
+ * @param {Function} [deps.log]
+ * @returns {{ resumeAt: number, holdMs: number } | null} null when there is no hold
+ */
+function holdAfterThaw({
+	thaw, startPlay, io = null,
+	now = Date.now(),
+	setTimer = (fn, ms) => setTimeout(fn, ms),
+	log = (...args) => console.log(...args),
+} = {}) {
+	const start = () => {
+		try { startPlay(); } catch (err) { log(`[Freeze] starting play failed: ${err && err.message}`); }
+	};
+	const holdMs = Number(thaw && thaw.holdMs);
+	if (!(holdMs > 0)) {
+		start();
+		return null;
+	}
+	const resumeAt = Number(thaw.resumeAt) > 0 ? Number(thaw.resumeAt) : now + holdMs;
+	freeze.enter({ reason: 'thawing', now, resumeAt });
+	setTimer(() => {
+		// (a restart froze it again meanwhile: that one is in charge)
+		if (!freeze.leaveHold()) return;
+		start();
+		try { if (io) io.emit('server_resume', { at: Date.now() }); } catch (_e) { /* no pages */ }
+		log('[Freeze] the hold is over; play resumes.');
+	}, Math.max(0, resumeAt - now));
+	return { resumeAt, holdMs };
+}
+
 module.exports = {
 	createFreezeShutdown,
 	thawAfterRestart,
+	holdAfterThaw,
 	FLUSH_MS,
 	CASCADE_CAP_MS,
 	HARD_EXIT_MS,

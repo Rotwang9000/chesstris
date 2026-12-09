@@ -10,6 +10,10 @@
  *              countdown held (check, sea, shelter) and no "Connection
  *              lost — reconnecting…" (the disconnect is expected).
  *              Reconnects are tried every second rather than backing off.
+ *   holding  — (still frozen) back, but the server holds play a few
+ *              seconds more (server/world/serverFreeze.js holdAfterThaw)
+ *              so every page catches up first: the banner counts down
+ *              ("❄ Thawing in 3…") to its `server_resume`.
  *   thawing  — back, on the same build, and the board re-synced: the
  *              frost cracks and melts (~1 s), the scene's colours are
  *              put back exactly, held countdowns move on by the time
@@ -36,6 +40,12 @@ export const THAW_MS = 1000;
 export const QUIET_AFTER_THAW_MS = 2500;
 /** New meshes arriving while frozen are iced this often. */
 export const REICE_MS = 600;
+/** The hold's countdown refreshes this often. */
+export const COUNTDOWN_TICK_MS = 250;
+/** No `server_resume` this long after the hold should have ended: go on without it. */
+export const RESUME_SLACK_MS = 1500;
+/** The server's resume moment corrects a late count only if the clocks agree this well. */
+export const HOLD_CLOCK_AGREE_MS = 3000;
 
 const BLOCKED_KEY_EXCEPTIONS = new Set(['F5', 'F11', 'F12']);
 
@@ -96,6 +106,9 @@ export function createIceController(deps) {
 	let thawTimer = null;
 	let announceLost = false;   // a fallback thaw: say "Connection lost" once live
 	let serverShiftMs = null;   // how far the server moved its clocks (server_thaw)
+	let holdUntil = 0;          // local now() when the server's hold ends (0: none)
+	let holdTimer = null;
+	let countdownTimer = null;
 	const thawListeners = new Set();
 
 	const clear = (t, kind = 'clearTimeout') => { if (t) timers[kind](t); return null; };
@@ -118,9 +131,73 @@ export function createIceController(deps) {
 		try { iceScene?.freeze(getScene()); } catch (_e) { /* no scene yet */ }
 	}
 
+	/** Show the seconds left of the hold on the banner. */
+	function showCountdown() {
+		const left = holdUntil ? Math.max(0, holdUntil - now()) : 0;
+		try { overlay?.setCountdown?.(Math.ceil(left / 1000)); } catch (_e) { /* no document */ }
+	}
+
+	/**
+	 * The server holds play `ms` more (relative: this page's clock may be
+	 * off from the server's). Frozen until its `server_resume`; if that
+	 * never comes, a little after the hold should have ended.
+	 */
+	function startHold(ms, serverResumeAt) {
+		const wait = Number(ms);
+		if (!Number.isFinite(wait) || wait <= 0) return false;
+		holdUntil = now() + wait;
+		// A page busy when the word came (a heavy board to draw) hears it
+		// late, so its count runs late. If this page's clock agrees with
+		// the server's to within HOLD_CLOCK_AGREE_MS, the server's own
+		// moment corrects that; a clock far off is not trusted.
+		const at = Number(serverResumeAt);
+		if (Number.isFinite(at) && at > 0 && Math.abs(at - holdUntil) <= HOLD_CLOCK_AGREE_MS) {
+			holdUntil = Math.min(holdUntil, at);
+		}
+		holdTimer = clear(holdTimer);
+		holdTimer = timers.setTimeout(() => {
+			holdTimer = null;
+			// (the resume went missing: carry on if the socket is up)
+			const up = (() => { try { return network?.isConnected?.() === true; } catch (_e) { return false; } })();
+			endHold();
+			if (up && state === 'frozen') noteBackOnline();
+			maybeThaw();
+		}, wait + RESUME_SLACK_MS);
+		countdownTimer = clear(countdownTimer, 'clearInterval');
+		countdownTimer = timers.setInterval(showCountdown, COUNTDOWN_TICK_MS);
+		showCountdown();
+		return true;
+	}
+
+	function endHold() {
+		holdUntil = 0;
+		holdTimer = clear(holdTimer);
+		countdownTimer = clear(countdownTimer, 'clearInterval');
+	}
+
+	/**
+	 * The socket is up (the server said so): a page that loaded during
+	 * the hold never saw a disconnect, but is back all the same.
+	 */
+	function noteBackOnline() {
+		reconnected = true;
+		if (!versionOk && !versionTimer) {
+			versionTimer = timers.setTimeout(() => { versionTimer = null; versionOk = true; maybeThaw(); }, VERSION_WAIT_MS);
+		}
+	}
+
 	function freeze(payload = {}) {
 		if (isOffline()) return false;
-		if (state === 'frozen') return true;
+		if (state === 'frozen') {
+			// The hold after a thaw (server_freeze to a page arriving
+			// then); a plain freeze (a restart during the hold) ends it.
+			if (Number(payload?.resumeInMs) > 0) startHold(payload.resumeInMs, payload.resumeAt);
+			else if (holdUntil) {
+				endHold();
+				try { overlay?.setCountdown?.(null); } catch (_e) { /* no document */ }
+			}
+			return true;
+		}
 		if (state === 'thawing') finishThaw();
 		state = 'frozen';
 		frozenAt = now();
@@ -140,6 +217,8 @@ export function createIceController(deps) {
 		reiceTimer = timers.setInterval(iceTheScene, REICE_MS);
 		try { network?.setUrgentReconnect?.(true); } catch (_e) { /* old manager */ }
 		console.log(`[Ice] the realm is frozen (${payload?.reason || 'restart'})`);
+		// A page arriving during the hold after a restart.
+		if (Number(payload?.resumeInMs) > 0) startHold(payload.resumeInMs, payload.resumeAt);
 		return true;
 	}
 
@@ -152,6 +231,11 @@ export function createIceController(deps) {
 		stateSeen = false;
 		versionTimer = clear(versionTimer);
 		stateTimer = clear(stateTimer);
+		// (gone again mid-hold: the server says afresh when it is back)
+		if (holdUntil) {
+			endHold();
+			try { overlay?.setCountdown?.(null); } catch (_e) { /* no document */ }
+		}
 		return true;
 	}
 
@@ -195,6 +279,17 @@ export function createIceController(deps) {
 		if (state !== 'frozen') return false;
 		const gap = Number(payload?.gapMs);
 		if (Number.isFinite(gap) && gap >= 0) serverShiftMs = gap;
+		// (an older server says nothing of a hold: thaw as soon as synced)
+		if (Number(payload?.resumeInMs) > 0) startHold(payload.resumeInMs, payload.resumeAt);
+		return true;
+	}
+
+	/** The hold is over (`server_resume`): thaw once synced. */
+	function noteServerResume() {
+		if (state !== 'frozen') return false;
+		endHold();
+		noteBackOnline();
+		maybeThaw();
 		return true;
 	}
 
@@ -206,7 +301,7 @@ export function createIceController(deps) {
 	}
 
 	function maybeThaw() {
-		if (state !== 'frozen' || !reconnected || !versionOk) return;
+		if (state !== 'frozen' || !reconnected || !versionOk || holdUntil) return;
 		if (stateSeen) { thaw(); return; }
 		if (!stateTimer) stateTimer = timers.setTimeout(() => { stateTimer = null; stateSeen = true; maybeThaw(); }, STATE_WAIT_MS);
 	}
@@ -216,6 +311,7 @@ export function createIceController(deps) {
 		stateTimer = clear(stateTimer);
 		versionTimer = clear(versionTimer);
 		reiceTimer = clear(reiceTimer, 'clearInterval');
+		endHold();
 		listenKeys(false);
 		try { network?.setUrgentReconnect?.(false); } catch (_e) { /* old manager */ }
 		lastFrozenForMs = Math.max(0, now() - frozenAt);
@@ -304,7 +400,10 @@ export function createIceController(deps) {
 		noteConnect,
 		noteServerVersion,
 		noteServerThaw,
+		noteServerResume,
 		noteServerState,
+		/** Is the server holding play after its restart (counting down)? */
+		isHolding: () => state === 'frozen' && holdUntil > 0,
 		/** @returns {number} how long the last freeze lasted (ms) */
 		lastFrozenForMs: () => lastFrozenForMs,
 		/**
