@@ -239,7 +239,7 @@ function seatHomeZones(centre, seatCount, { longSide = ZONE_LONG_SIDE } = {}) {
 	const dx0 = -half + tangent + evenFanNudge;
 	const north = {
 		dx0, dx1: dx0 + long - 1,
-		dz0: -frontOffset - 1, dz1: -frontOffset,
+		dz0: -frontOffset - (ZONE_SHORT_SIDE - 1), dz1: -frontOffset,
 	};
 	// Every other seat is the north zone turned about the centre cell, so
 	// the arena is fair: a quarter turn (dx, dz) → (dz, −dx) takes north
