@@ -37,6 +37,20 @@ describe('sanitizeReport', () => {
 		expect(sanitizeReport('boom')).toBeNull();
 	});
 
+	test('browser-extension noise is dropped (2026-12-09: "Receiving end does not exist" in the live log)', () => {
+		expect(report({
+			kind: 'rejection', source: '', stack: '',
+			message: 'Failed to send message to background script after 3 attempts: Could not establish connection. Receiving end does not exist.',
+		})).toBeNull();
+		expect(report({ message: 'Could not establish connection. Receiving end does not exist.' })).toBeNull();
+		expect(report({ message: 'Extension context invalidated.' })).toBeNull();
+		expect(report({ message: 'The message port closed before a response was received.' })).toBeNull();
+		expect(report({ message: 'boom', source: 'chrome-extension://abcdef/content.js' })).toBeNull();
+		expect(report({ message: 'boom', stack: 'Error: boom\n    at x (moz-extension://abc/inject.js:1:2)' })).toBeNull();
+		// Our own errors still get through, even ones that mention a connection.
+		expect(report({ message: 'Could not connect to the game server' })).not.toBeNull();
+	});
+
 	test('no query strings (they can carry tokens)', () => {
 		const r = report({ message: 'failed https://tetches.com/api/x?token=secret#frag' });
 		expect(r.message).toBe('failed /api/x');

@@ -30,6 +30,7 @@ import {
 import { isTouchPrimary } from '../utils/inputMode.js';
 import { paintingEvent, startPaintings } from '../paintings/index.js';
 import { setSeatHold } from './seatHold.js';
+import { dropPieceInHand } from './pieceInHand.js';
 
 const DIALOG_ID = 'tetches-battle-dialog';
 const CAMERA_FLY_DELAY_MS = 1200;  // let the battle board arrive first
@@ -163,7 +164,22 @@ function emitFocus(battleId) {
 	} catch (_e) { /* focus is best-effort; reconnect re-sends it */ }
 }
 
-/** Adopt the battle seat as the local identity (switching views). */
+/**
+ * The local identity is about to change: drop the old identity's piece
+ * in hand (gameCore also clears it from the scene; without gameCore —
+ * lite mode, tests — the state alone is cleared).
+ */
+function dropPieceOfOldIdentity() {
+	if (!gameStateRef) return;
+	try {
+		const viaCore = window.gameCore?.dropPieceForIdentitySwitch;
+		if (typeof viaCore === 'function') viaCore();
+	} catch (err) {
+		console.warn('dropPieceForIdentitySwitch failed:', err);
+	}
+	dropPieceInHand(gameStateRef);
+}
+
 /**
  * A page left open across a server update runs the old app bundle, but
  * the lazily loaded Viking chunk (and the battle rules) come from the
@@ -188,6 +204,7 @@ function reloadIfStaleBuild(battle) {
 	}
 }
 
+/** Adopt the battle seat as the local identity (switching views). */
 function adoptSeat(battle, { announce = true } = {}) {
 	if (!gameStateRef) return;
 	const seat = mySeat(battle);
@@ -221,6 +238,10 @@ function adoptSeat(battle, { announce = true } = {}) {
 		// longship rules, controls and art for this seat.
 		edition: adoptedEdition(battle),
 	};
+	// The piece in hand belongs to the old identity (the world, or the
+	// last battle's seat on a Rematch): it hovered over the old arena, the
+	// new seat never got a piece, and the camera panned halfway to it.
+	dropPieceOfOldIdentity();
 	gameStateRef.localPlayerId = seat.seatId;
 	gameStateRef.myPlayerId = seat.seatId;
 	gameStateRef.currentPlayer = seat.seatId;
@@ -371,6 +392,8 @@ function releaseSeat({ silent = false } = {}) {
 	if (!gameStateRef) return;
 	gameStateRef.activeBattle = null;
 	gameStateRef.dealtPieces = null;
+	// The battle's piece must not follow the player home.
+	dropPieceOfOldIdentity();
 	stopSeaOverlay();
 	syncBattleUrl(null);
 	emitFocus(null);

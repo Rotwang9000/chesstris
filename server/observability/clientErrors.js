@@ -28,6 +28,27 @@ const LIMITS = Object.freeze({
 	MAX_SIGNATURES: 500,
 });
 
+/**
+ * Browser-extension messaging failures (chrome.runtime, which the game
+ * never uses): not our errors, nothing to act on. The client drops them
+ * too (public/js/clientErrorReport.js); this catches older pages.
+ */
+const EXTENSION_NOISE = Object.freeze([
+	/Receiving end does not exist/i,
+	/Could not establish connection/i,
+	/Failed to send message to background script/i,
+	/Extension context invalidated/i,
+	/message port closed before a response was received/i,
+	/\b(?:chrome|moz|safari(?:-web)?|ms-browser)-extension:\/\//i,
+]);
+
+function isExtensionNoise(...texts) {
+	return texts.some(text => {
+		const s = String(text || '');
+		return s && EXTENSION_NOISE.some(re => re.test(s));
+	});
+}
+
 /** A string with anything URL-like cut to its path, control chars gone, clipped. */
 function clean(value, max) {
 	if (value == null) return '';
@@ -56,6 +77,8 @@ function sanitizeReport(body) {
 	if (!body || typeof body !== 'object') return null;
 	const message = clean(body.message, LIMITS.MESSAGE).trim();
 	if (!message) return null;
+	// (raw values: clean() cuts extension URLs down to their path)
+	if (isExtensionNoise(body.message, body.source, body.stack)) return null;
 	return {
 		kind: body.kind === 'rejection' ? 'rejection' : 'error',
 		message,
@@ -124,4 +147,4 @@ function createClientErrorRouter(options = {}) {
 	return router;
 }
 
-module.exports = { LIMITS, sanitizeReport, createClientErrorLog, createClientErrorRouter };
+module.exports = { LIMITS, isExtensionNoise, sanitizeReport, createClientErrorLog, createClientErrorRouter };
