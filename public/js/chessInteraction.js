@@ -1134,14 +1134,15 @@ function handleChessMoveRejection({
 		aboard_no_king_attack: SHIP_REFUSAL_TEXT.aboard_no_king_attack,
 		ship_to_ship: SHIP_REFUSAL_TEXT.ship_to_ship,
 		path_blocked_by_ship: SHIP_REFUSAL_TEXT.path_blocked_by_ship,
-		// The connection went with the move in flight: said in the
-		// reconnect notice's words, so the two show as one.
-		network_error: CONNECTION_LOST_TEXT,
 	};
 	// A fair chance to answer (server/world/captureShield.js): the
 	// server's own words carry the seconds left.
 	const shielded = (reason === 'sheltered' || reason === 'reply_turn') && responseData?.error;
-	const offline = !reason && /not connected/i.test(String(responseData?.error || ''));
+	// The connection went with the move in flight (no reply came), or
+	// was already down: said in the reconnect notice's words, so the two
+	// show as one. A refusal the server did send is never this.
+	const offline = responseData?.transport === true
+		|| (!reason && /not connected/i.test(String(responseData?.error || '')));
 	const friendly = shielded ? responseData.error
 		: offline ? CONNECTION_LOST_TEXT
 			: (reason && reasonToText[reason]);
@@ -1230,6 +1231,7 @@ function sendChessMoveToServer(piece, toX, toZ, callback) {
 			callback(false, {
 				error: error?.message || String(error),
 				reason: error?.reason,
+				transport: error?.transport === true,
 				retryAfterMs
 			});
 		});

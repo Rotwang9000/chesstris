@@ -11,7 +11,9 @@
  * notice counted on the toast already showing.
  */
 
-import NetworkManager, { ACK_TIMEOUT_MS } from '../../public/js/utils/NetworkManagerClass.js';
+import NetworkManager, {
+	ACK_TIMEOUT_MS, FAST_RECONNECT_ROUNDS, SLOW_RECONNECT_MS,
+} from '../../public/js/utils/NetworkManagerClass.js';
 import {
 	noteConnectionLost, recoverAfterReconnect, CONNECTION_LOST_TEXT, RECONNECTED_TEXT,
 } from '../../public/js/utils/reconnectRecovery.js';
@@ -187,5 +189,83 @@ describe('repeats of one notice', () => {
 		showToastMessage('Make your chess move!', 1000);
 		expect(toasts()).toHaveLength(1);
 		expect(toasts()[0].textContent).toBe('Make your chess move!');
+	});
+});
+
+// The page must never stop trying (2026-12-09 review): after the ~4 min
+// of backing-off rounds it used to give up, and only the browser's
+// 'online' event (the device's network, not the server) tried again —
+// a deploy or outage longer than that left the page offline for good.
+describe('reconnecting never gives up', () => {
+	beforeEach(() => {
+		jest.useFakeTimers();
+		jest.spyOn(console, 'warn').mockImplementation(() => {});
+		jest.spyOn(console, 'error').mockImplementation(() => {});
+		jest.spyOn(console, 'log').mockImplementation(() => {});
+	});
+	afterEach(() => {
+		jest.useRealTimers();
+		jest.restoreAllMocks();
+	});
+
+	const flush = async () => { for (let i = 0; i < 5; i++) await Promise.resolve(); };
+
+	function downManager() {
+		const nm = new NetworkManager();
+		nm.state.connectionStatus = 'disconnected';
+		nm.state.socket = null;
+		nm.ensureConnected = jest.fn().mockResolvedValue(false);   // server still down
+		return nm;
+	}
+
+	test('past the backing-off rounds it keeps a round every 30 s', async () => {
+		const nm = downManager();
+		nm.handleSocketDisconnect('transport close');
+		// Every backing-off round, then well beyond: 20 rounds in all.
+		for (let round = 1; round <= FAST_RECONNECT_ROUNDS + 8; round++) {
+			jest.advanceTimersByTime(SLOW_RECONNECT_MS);
+			await flush();
+			expect(nm.ensureConnected).toHaveBeenCalledTimes(round);
+		}
+		expect(nm._reconnectTimer).toBeTruthy();   // the next one is waiting
+	});
+
+	test('the server back: the rounds stop', async () => {
+		const nm = downManager();
+		nm.handleSocketDisconnect('transport close');
+		nm.ensureConnected.mockImplementation(async () => {
+			nm.state.connectionStatus = 'connected';
+			return true;
+		});
+		jest.advanceTimersByTime(SLOW_RECONNECT_MS);
+		await flush();
+		expect(nm.ensureConnected).toHaveBeenCalledTimes(1);
+		expect(nm._reconnectTimer).toBeFalsy();
+		jest.advanceTimersByTime(SLOW_RECONNECT_MS * 4);
+		await flush();
+		expect(nm.ensureConnected).toHaveBeenCalledTimes(1);
+	});
+
+	test('coming back to the tab tries at once (not more than every few seconds)', async () => {
+		const nm = downManager();
+		nm.handleSocketDisconnect('transport close');
+		// Into the slow rounds: the next one is up to 30 s away.
+		nm._reconnectRound = FAST_RECONNECT_ROUNDS + 3;
+		const before = nm.ensureConnected.mock.calls.length;
+		window.dispatchEvent(new Event('focus'));
+		await flush();
+		expect(nm.ensureConnected).toHaveBeenCalledTimes(before + 1);
+		window.dispatchEvent(new Event('focus'));      // a second focus at once: no hammering
+		await flush();
+		expect(nm.ensureConnected).toHaveBeenCalledTimes(before + 1);
+		expect(nm._reconnectTimer).toBeTruthy();       // and the rounds carry on
+	});
+
+	test('a page that is connected ignores focus', async () => {
+		const nm = downManager();
+		nm.state.connectionStatus = 'connected';
+		window.dispatchEvent(new Event('focus'));
+		await flush();
+		expect(nm.ensureConnected).not.toHaveBeenCalled();
 	});
 });
