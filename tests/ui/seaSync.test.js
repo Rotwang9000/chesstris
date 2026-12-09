@@ -245,4 +245,21 @@ describe('the frame loop', () => {
 		jest.advanceTimersByTime(100);
 		expect(window.updateBoardVisuals).not.toHaveBeenCalled();
 	});
+	test('offline the sea stands still: nothing sinks until the hold is released', () => {
+		const battle = seat('loop3');
+		startSeaOverlay();
+		jest.advanceTimersByTime(2 * battle.sea.cellMs + 20);
+		expect(gameState.board.cells[keyAt(battle, 1)]).toBeUndefined();
+		battle.seaHeld = true;   // the connection dropped (battleMode)
+		jest.advanceTimersByTime(10 * battle.sea.cellMs);
+		expect(gameState.board.cells[keyAt(battle, 4)]).toBeDefined();
+		// A full update arriving meanwhile is not sunk ahead of the hold either.
+		const update = boardAlongPath(battle, 40);
+		window.dispatchEvent(new CustomEvent('gameupdate', { detail: { board: update } }));
+		expect(update.cells[keyAt(battle, 4)]).toBeDefined();
+		expect(update.cells[keyAt(battle, 0)]).toBeUndefined();
+		battle.seaHeld = false;
+		jest.advanceTimersByTime(20);
+		expect(gameState.board.cells[keyAt(battle, 4)]).toBeUndefined();
+	});
 });

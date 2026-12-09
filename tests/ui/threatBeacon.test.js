@@ -1,14 +1,18 @@
 /**
  * @jest-environment jsdom
  *
- * The red beacon over the enemy piece that just took one of yours
+ * The war banner over the enemy piece that just took one of yours
  * (2026-11-26: a raiding knight couldn't be found among the player's
- * own pieces to take it back).
+ * own pieces to take it back). It was a red column until 2026-12-09,
+ * when it was seen drawn under the cells and the sea.
  */
 
 import * as THREE from 'three';
 import { setTHREE } from '../../public/js/gameContext.js';
-import { markThreat, updateThreatBeacons, activeThreats, clearThreats, THREAT_MS } from '../../public/js/threatBeacon.js';
+import {
+	markThreat, updateThreatBeacons, activeThreats, clearThreats, THREAT_MS,
+	aboardMessage, bannerGrowth, BANNER_W, BANNER_H,
+} from '../../public/js/threatBeacon.js';
 
 beforeAll(() => setTHREE(THREE));
 afterEach(() => clearThreats());
@@ -24,15 +28,109 @@ function groupWith(...ids) {
 	return group;
 }
 
-test('the marked piece gets a beacon, drawn through everything, at its own size', () => {
+afterEach(() => { delete document.documentElement.dataset.edition; });
+
+test('the marked piece flies a banner, drawn over everything, at its own size', () => {
 	const group = groupWith('k1', 'p2');
 	markThreat('k1', 0);
-	updateThreatBeacons(group, 10);
+	updateThreatBeacons(group, 10, { camera: null });
 	const beacon = group.children[0].getObjectByName('threat-beacon');
 	expect(beacon).toBeTruthy();
 	expect(beacon.scale.x).toBeCloseTo(2);
+	const banner = beacon.getObjectByName('threat-banner');
+	expect(banner.isSprite).toBe(true);
+	expect(banner.scale.x).toBeCloseTo(BANNER_W);
+	expect(banner.scale.y).toBeCloseTo(BANNER_H);
 	beacon.traverse(o => { if (o.material) expect(o.material.depthTest).toBe(false); });
 	expect(group.children[1].getObjectByName('threat-beacon')).toBeUndefined();
+});
+
+// Seen 2026-12-09: a solid red column, hidden wherever the sea lay behind it.
+test('it is never drawn under the cells or the sea', () => {
+	const group = groupWith('k1');
+	markThreat('k1', 0);
+	updateThreatBeacons(group, 10, { camera: null });
+	const beacon = group.children[0].getObjectByName('threat-beacon');
+	// three ranks a group's contents by the group's renderOrder first:
+	// above the battle sea's groups (901-903).
+	expect(beacon.isGroup).toBe(true);
+	expect(beacon.renderOrder).toBeGreaterThan(903);
+	// Nothing in it is a Mesh: updateChessPieces turns every Mesh under a
+	// piece opaque (transparent = false, opacity = 1, casting shadows),
+	// which put the old column in the opaque pass, under the see-through sea.
+	beacon.traverse(o => { expect(o.isMesh).toBeFalsy(); });
+	const banner = beacon.getObjectByName('threat-banner');
+	expect(banner.material.transparent).toBe(true);
+	expect(banner.material.depthWrite).toBe(false);
+});
+
+test('it flies above the top of the piece, not through it', () => {
+	const group = new THREE.Group();
+	const piece = new THREE.Group();
+	piece.userData = { id: 'q1', type: 'chessPiece' };
+	const body = new THREE.Mesh(new THREE.BoxGeometry(0.5, 1.2, 0.5), new THREE.MeshBasicMaterial());
+	body.position.y = 0.6;                          // 0 → 1.2 above the origin
+	piece.add(body);
+	group.add(piece);
+	markThreat('q1', 0);
+	updateThreatBeacons(group, 0, { camera: null });
+	const beacon = piece.getObjectByName('threat-beacon');
+	expect(beacon.position.y).toBeGreaterThan(1.2);
+	expect(beacon.position.y).toBeLessThan(1.6);
+});
+
+test('it grows with the camera\'s distance, within bounds, and makes no objects once hoisted', () => {
+	expect(bannerGrowth(5)).toBe(1);
+	expect(bannerGrowth(32)).toBeCloseTo(2);
+	expect(bannerGrowth(5000)).toBeLessThanOrEqual(2.5);
+	const group = groupWith('k1');
+	const camera = new THREE.PerspectiveCamera();
+	camera.position.set(0, 0, 32);
+	markThreat('k1', 0);
+	updateThreatBeacons(group, 10, { camera });
+	const beacon = group.children[0].getObjectByName('threat-beacon');
+	const banner = beacon.getObjectByName('threat-banner');
+	expect(banner.scale.y).toBeCloseTo(BANNER_H * 2);
+	// Later frames move what's there: the same banner, the same material.
+	const material = banner.material;
+	updateThreatBeacons(group, 500, { camera });
+	updateThreatBeacons(group, 900, { camera });
+	expect(group.children[0].getObjectByName('threat-beacon')).toBe(beacon);
+	expect(beacon.children).toHaveLength(1);
+	expect(banner.material).toBe(material);
+});
+
+test('every banner shares one material; clearing takes them down and frees it', () => {
+	const group = groupWith('k1', 'p2');
+	markThreat('k1', 0);
+	markThreat('p2', 0);
+	updateThreatBeacons(group, 10, { camera: null });
+	const a = group.children[0].getObjectByName('threat-banner');
+	const b = group.children[1].getObjectByName('threat-banner');
+	expect(a.material).toBe(b.material);
+	const dispose = jest.spyOn(a.material, 'dispose');
+	clearThreats();
+	expect(dispose).toHaveBeenCalled();
+	expect(group.children[0].getObjectByName('threat-beacon')).toBeUndefined();
+	expect(group.children[1].getObjectByName('threat-beacon')).toBeUndefined();
+});
+
+test('a piece that leaves the board takes its banner with it', () => {
+	const group = groupWith('k1');
+	const piece = group.children[0];
+	markThreat('k1', 0);
+	updateThreatBeacons(group, 10, { camera: null });
+	expect(piece.getObjectByName('threat-beacon')).toBeTruthy();
+	group.remove(piece);
+	updateThreatBeacons(group, 20, { camera: null });
+	expect(piece.getObjectByName('threat-beacon')).toBeUndefined();
+});
+
+test('the aboard message names the banner the page flies', () => {
+	expect(aboardMessage('KNIGHT', 'raven')).toMatch(/knight .* look for the raven banner/);
+	expect(aboardMessage('ROOK', 'swords')).toMatch(/rook .* look for the red pennant/);
+	document.documentElement.dataset.edition = 'viking';
+	expect(aboardMessage('PAWN')).toMatch(/raven banner/);
 });
 
 test('it never takes a tap meant for the piece', () => {

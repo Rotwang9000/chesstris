@@ -8,8 +8,9 @@
  *
  * Imported first by main-enhanced.js so it is listening before the rest
  * of the game starts. At most MAX_REPORTS distinct errors per page load;
- * errors from browser extensions and cross-origin "Script error." (no
- * detail to act on) are skipped.
+ * errors from browser extensions (by URL, or by their messaging-failure
+ * text) and cross-origin "Script error." (no detail to act on) are
+ * skipped.
  */
 
 export const CLIENT_ERROR_URL = '/api/client-error';
@@ -22,6 +23,26 @@ function fromExtension(text) {
 	return /\b(?:chrome|moz|safari(?:-web)?|ms-browser)-extension:\/\//i.test(String(text || ''));
 }
 
+/**
+ * Browser-extension messaging failures (chrome.runtime / browser.runtime,
+ * which the game never uses) that surface as rejections with no
+ * extension URL in them, e.g. "Failed to send message to background
+ * script after 3 attempts: Could not establish connection. Receiving end
+ * does not exist." The server drops the same list (clientErrors.js).
+ */
+const EXTENSION_NOISE = [
+	/Receiving end does not exist/i,
+	/Could not establish connection/i,
+	/Failed to send message to background script/i,
+	/Extension context invalidated/i,
+	/message port closed before a response was received/i,
+];
+
+export function isExtensionNoise(text) {
+	const s = String(text || '');
+	return EXTENSION_NOISE.some(re => re.test(s));
+}
+
 /** The report for an `error` event or a rejection reason, or null when it isn't worth sending. */
 export function buildReport(kind, { message, source, line, col, error } = {}, env = globalThis) {
 	const stack = error && typeof error.stack === 'string' ? error.stack : '';
@@ -30,6 +51,7 @@ export function buildReport(kind, { message, source, line, col, error } = {}, en
 	text = String(text || '').trim();
 	if (!text || text === 'Script error.' || text === 'Script error') return null;
 	if (fromExtension(source) || fromExtension(stack)) return null;
+	if (isExtensionNoise(text)) return null;
 	const win = env || {};
 	const w = Math.round(Number(win.innerWidth) || 0);
 	const h = Math.round(Number(win.innerHeight) || 0);

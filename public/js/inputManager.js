@@ -217,6 +217,8 @@ function cameraRelativeStep(key) {
 
 function handleKeyDown(event) {
 	const gameState = getGameState();
+	// Frozen for a server restart (js/ice/): nothing moves until the thaw.
+	if (gameState && gameState.frozen) return;
 
 	if (event.key === 'd' && event.ctrlKey) {
 		event.preventDefault();

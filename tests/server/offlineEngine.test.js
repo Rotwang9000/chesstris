@@ -127,7 +127,8 @@ describe('offline engine bundle', () => {
 		expect(emit('battle_start', { battleId: created.battle.id }).success).toBe(true);
 		expect(posted.some(m => m.event === 'battle_started')).toBe(true);
 
-		// The sea runs 5× fast: 8 s calm + 18 bands × 4.4 s ≈ 90 s.
+		// The sea runs 5× fast: 8 s calm + 431 steps × 0.16 s ≈ 77 s; the
+		// unmoved kings' band goes at ~69 s.
 		jest.advanceTimersByTime(30 * 1000);
 		expect(posted.filter(m => m.event === 'chess_move').length).toBeGreaterThan(0);
 		jest.advanceTimersByTime(120 * 1000);
@@ -136,14 +137,21 @@ describe('offline engine bundle', () => {
 		expect(finished).toBeDefined();
 		const { battle } = finished.args[0];
 		expect(battle.status).toBe('finished');
-		// Someone won, by the sea or a capture (an idle player can't
-		// out-last a bot that keeps moving inward, but bots aren't perfect).
-		expect(battle.winnerSeatId).toBeTruthy();
-		const me = finished.args[0].results.standings.find(x => !x.isAi);
+		// The sea is symmetric now: an idle king drowns with a bot king
+		// that never got off its square (a draw, "drowned together"), or
+		// the bot outlasts it (it walks its king inward when it can, but
+		// at 5× sea speed it gets few moves). Never the idle human.
+		const { results } = finished.args[0];
+		const me = results.standings.find(x => !x.isAi);
 		expect(me.knockedOutBy).toBe('the sea');
+		if (battle.winnerSeatId) {
+			expect(battle.winnerSeatId).not.toBe(me.seatId);
+		} else {
+			expect(results.tiebreak).toBe('drowned_together');
+			expect(results.standings.every(r => r.place === 1 && r.tied)).toBe(true);
+		}
 		if (process.env.DEBUG_OFFLINE) {
-			const winner = finished.args[0].results.standings.find(x => x.place === 1);
-			process.stdout.write(`WINNER ${winner.isAi ? 'bot' : 'idle human'}\n`);
+			process.stdout.write(`WINNER ${battle.winnerSeatId ? 'bot' : 'draw'}\n`);
 		}
 		// Everything crossing to the page is plain JSON.
 		for (const m of posted) expect(() => JSON.stringify(m)).not.toThrow();

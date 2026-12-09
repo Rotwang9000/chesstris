@@ -19,7 +19,8 @@
  * instead of instantaneous.
  */
 
-import { getTHREE } from './gameContext.js';
+import { getTHREE, getGameState } from './gameContext.js';
+import { translatePosition } from './centreBoardMarker.js';
 import { setPieceMatrixStatic } from './pieceMatrixState.js';
 
 const HOVER_HEIGHT = 1.4;
@@ -36,7 +37,10 @@ const WING_COLOUR = 0xffffff;
 // a dropped or out-of-order event and would otherwise flap forever
 // (see player report: "queen on an island cell… won't stop flying
 // with wings").
-const MAX_AIRBORNE_MS = 6000;
+// (3 s, not 6: a knight left hovering on its wings for six seconds
+// after a clear the server called off — the board changed during the
+// flash — read as "floating", and could not be moved meanwhile.)
+const MAX_AIRBORNE_MS = 3000;
 
 const airbornePieces = new Map();
 let chessGroupRef = null;
@@ -186,6 +190,37 @@ function ensureFlapTicker() {
 	activeFlap = requestAnimationFrame(tick);
 }
 
+/** Scene-space XZ of the square a settle outcome names, or null. */
+function landingSpot(outcome) {
+	if (!outcome || !Number.isFinite(outcome.x) || !Number.isFinite(outcome.z)) return null;
+	const gameState = getGameState();
+	if (!gameState) return null;
+	try {
+		const spot = translatePosition({ x: outcome.x, z: outcome.z }, gameState, true);
+		return spot && Number.isFinite(spot.x) && Number.isFinite(spot.z) ? spot : null;
+	} catch (_e) {
+		return null;
+	}
+}
+
+/** Ease a mesh across the board (XZ only; Y belongs to `tween`). */
+function glideTo(mesh, spot, duration) {
+	if (!mesh || !spot) return;
+	const fromX = mesh.position.x;
+	const fromZ = mesh.position.z;
+	if (Math.abs(spot.x - fromX) < 1e-3 && Math.abs(spot.z - fromZ) < 1e-3) return;
+	const startTime = performance.now();
+	const step = () => {
+		if (!mesh.parent) return;
+		const t = Math.min(1, (performance.now() - startTime) / duration);
+		const eased = t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
+		mesh.position.x = fromX + (spot.x - fromX) * eased;
+		mesh.position.z = fromZ + (spot.z - fromZ) * eased;
+		if (t < 1) requestAnimationFrame(step);
+	};
+	requestAnimationFrame(step);
+}
+
 function tween(mesh, { fromY, toY, duration, onComplete }) {
 	const startTime = performance.now();
 	const step = () => {
@@ -253,6 +288,30 @@ export function liftAirbornePieces(pieceIds) {
 }
 
 /**
+ * The outcomes to apply for a `row_cleared`: the server's, plus a
+ * "landed" for every piece that took off for this clear (`liftedIds`,
+ * its `airbornePieceIds`) but has no outcome — its line was not cleared
+ * after all (the board changed during the flash), so it never left its
+ * square. It used to hover until the watchdog brought it down.
+ * @param {Array} outcomes settleOutcomes
+ * @param {Array} liftedIds airbornePieceIds
+ * @returns {Array}
+ */
+export function outcomesWithUnclaimedLanded(outcomes, liftedIds) {
+	const list = Array.isArray(outcomes) ? outcomes.filter(Boolean) : [];
+	if (!Array.isArray(liftedIds) || liftedIds.length === 0) return list;
+	const claimed = new Set(list.map(o => String(o.pieceId)));
+	const extra = [];
+	for (const id of liftedIds) {
+		const key = String(id);
+		if (claimed.has(key)) continue;
+		claimed.add(key);
+		extra.push({ pieceId: key, outcome: 'landed' });
+	}
+	return list.concat(extra);
+}
+
+/**
  * Apply the server-authoritative outcomes from a `row_cleared` event:
  * landed pieces ease down, fallen pieces drop into the sea, bumped
  * pieces fall sideways.
@@ -271,6 +330,14 @@ export function settleAirbornePieces(outcomes) {
 		switch (outcome.outcome) {
 			case 'landed': {
 				entry.phase = 'landing';
+				// A piece left over water flutters back onto ground
+				// nearby (server: BoardManager._airborneHopSquare), or a
+				// sheltered one steps to its own ground. The game_update
+				// carrying its new square arrived while it was airborne,
+				// and the reconciler leaves airborne meshes' XZ alone, so
+				// glide it there ourselves — otherwise it set down over
+				// the water it took off from.
+				glideTo(mesh, landingSpot(outcome), LAND_DURATION_MS);
 				tween(mesh, {
 					fromY: mesh.position.y,
 					toY: finalY,

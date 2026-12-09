@@ -55,6 +55,20 @@ function createGhostPlayerSweepService({
 	// playerId → timestamp marked eliminated by this sweep (recovery cohort)
 	const eliminatedSince = new Map();
 
+	/**
+	 * Real players who control a battle seat right now (the seat records
+	 * name them). Covers a snapshot saved before `activeBattleId` was
+	 * persisted: reaping such a player at boot cost them their identity
+	 * and their seat in a battle the restart had kept going.
+	 */
+	function seatControllers(world) {
+		const ids = new Set();
+		for (const p of Object.values(world.players || {})) {
+			if (p && p.battleId && p.controlledBy) ids.add(String(p.controlledBy));
+		}
+		return ids;
+	}
+
 	function countPiecesByPlayer(world) {
 		const counts = new Map();
 		if (!Array.isArray(world.chessPieces)) return counts;
@@ -76,9 +90,11 @@ function createGhostPlayerSweepService({
 		if (!world || !world.players) return { flagged, removed };
 
 		const counts = countPiecesByPlayer(world);
+		const controllers = seatControllers(world);
 
 		for (const [pid, player] of Object.entries(world.players)) {
 			if (!player) continue;
+			if (controllers.has(String(pid))) continue;
 			// Battle seats live and die with their battle — the
 			// BattleManager sweep owns their cleanup. Real players who
 			// currently hold a battle seat (`activeBattleId`) are also
@@ -212,6 +228,7 @@ function createGhostPlayerSweepService({
 
 		const counts = countPiecesByPlayer(world);
 		const candidatePlayerIds = Object.keys(world.players);
+		const controllers = seatControllers(world);
 
 		for (const pid of candidatePlayerIds) {
 			const player = world.players[pid];
@@ -220,6 +237,7 @@ function createGhostPlayerSweepService({
 			// BattleManager sweep; real players holding a seat in a
 			// restored battle must keep their identity.
 			if (player.battleId || player.activeBattleId) continue;
+			if (controllers.has(String(pid))) continue;
 			if (player.stowedKingdom) continue; // see tick()
 			const pieceCount = counts.get(String(pid)) || 0;
 			if (pieceCount > 0) continue;

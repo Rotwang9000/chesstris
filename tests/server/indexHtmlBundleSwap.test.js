@@ -59,14 +59,14 @@ describe('indexHtmlBundleSwap', () => {
 		const app = makeApp(root);
 		const res = await request(app).get('/').expect(200);
 		expect(res.text).not.toContain(ENTRY_TAG);
-		expect(res.text).toMatch(/<script src="dist\/app\.bundle\.js\?v=\d+" defer><\/script>/);
+		expect(res.text).toMatch(/<script src="dist\/app\.bundle\.js\?v=[0-9a-f]{12}" defer><\/script>/);
 		fs.rmSync(root, { recursive: true, force: true });
 	});
 
 	test('a Viking page preloads the chunk at the address the app bundle will ask for', async () => {
 		const root = makeTmpProject({ withBundle: true, withViking: true });
 		const res = await request(makeApp(root)).get('/').expect(200);
-		const version = res.text.match(/dist\/app\.bundle\.js\?v=(\d+)/)[1];
+		const version = res.text.match(/dist\/app\.bundle\.js\?v=([0-9a-f]{12})/)[1];
 		expect(res.text).not.toContain('viking-chunk-preload');
 		const head = res.text.slice(0, res.text.indexOf('</head>'));
 		expect(head).toContain(`"dist/viking.bundle.js?v=${version}"`);
@@ -123,8 +123,78 @@ describe('indexHtmlBundleSwap', () => {
 
 		const root2 = makeTmpProject({ withBundle: true });
 		const { bundleStatus: status2 } = createIndexHtmlBundleSwap({ projectRoot: root2, preferBundle: true });
-		expect(status2()).toMatch(/bundled \(mtime \d+\)/);
+		expect(status2()).toMatch(/bundled \(version [0-9a-f]{12}\)/);
 		fs.rmSync(root2, { recursive: true, force: true });
+	});
+
+	describe('the build version is the bundles\' content, not their mtime', () => {
+		const distOf = (root) => path.join(root, 'public', 'dist');
+		const touch = (file, secondsAhead) => {
+			const t = new Date(Date.now() + secondsAhead * 1000);
+			fs.utimesSync(file, t, t);
+		};
+
+		test('a deploy that rewrites the same bundle (fresh mtime) keeps the version', () => {
+			const root = makeTmpProject({ withBundle: true, withViking: true });
+			const { getBundleVersion } = createIndexHtmlBundleSwap({ projectRoot: root, preferBundle: true });
+			const before = getBundleVersion();
+			expect(before).toMatch(/^[0-9a-f]{12}$/);
+			// deploy.sh: rebuild + rsync --no-times → same bytes, new mtime.
+			const app = path.join(distOf(root), 'app.bundle.js');
+			fs.writeFileSync(app, fs.readFileSync(app));
+			touch(app, 120);
+			touch(path.join(distOf(root), 'viking.bundle.js'), 120);
+			expect(getBundleVersion()).toBe(before);
+			fs.rmSync(root, { recursive: true, force: true });
+		});
+
+		test('two trees with the same bundle bytes agree on the version', () => {
+			const a = makeTmpProject({ withBundle: true });
+			const b = makeTmpProject({ withBundle: true });
+			touch(path.join(distOf(b), 'app.bundle.js'), 3600);
+			const va = createIndexHtmlBundleSwap({ projectRoot: a, preferBundle: true }).getBundleVersion();
+			const vb = createIndexHtmlBundleSwap({ projectRoot: b, preferBundle: true }).getBundleVersion();
+			expect(va).toBe(vb);
+			fs.rmSync(a, { recursive: true, force: true });
+			fs.rmSync(b, { recursive: true, force: true });
+		});
+
+		test('a changed app bundle changes the version', () => {
+			const root = makeTmpProject({ withBundle: true });
+			const { getBundleVersion } = createIndexHtmlBundleSwap({ projectRoot: root, preferBundle: true });
+			const before = getBundleVersion();
+			const app = path.join(distOf(root), 'app.bundle.js');
+			fs.writeFileSync(app, 'console.log("a new build");');
+			touch(app, 60);
+			expect(getBundleVersion()).not.toBe(before);
+			fs.rmSync(root, { recursive: true, force: true });
+		});
+
+		test('a change to the Viking chunk alone changes the version (it shares the ?v=)', () => {
+			const root = makeTmpProject({ withBundle: true, withViking: true });
+			const { getBundleVersion } = createIndexHtmlBundleSwap({ projectRoot: root, preferBundle: true });
+			const before = getBundleVersion();
+			const viking = path.join(distOf(root), 'viking.bundle.js');
+			fs.writeFileSync(viking, 'void 1;');
+			touch(viking, 60);
+			expect(getBundleVersion()).not.toBe(before);
+			fs.rmSync(root, { recursive: true, force: true });
+		});
+
+		test('an unchanged bundle is not read again', () => {
+			const root = makeTmpProject({ withBundle: true });
+			const { getBundleVersion } = createIndexHtmlBundleSwap({ projectRoot: root, preferBundle: true });
+			getBundleVersion();
+			const spy = jest.spyOn(fs, 'readFileSync');
+			try {
+				getBundleVersion();
+				getBundleVersion();
+				expect(spy.mock.calls.filter(c => String(c[0]).endsWith('app.bundle.js'))).toHaveLength(0);
+			} finally {
+				spy.mockRestore();
+				fs.rmSync(root, { recursive: true, force: true });
+			}
+		});
 	});
 
 	test('dev mode (preferBundle=false) serves source modules even when a bundle exists', async () => {

@@ -29,7 +29,7 @@ import {
 	deckSquare,
 	deckMove,
 } from '../viking/shipRulesClient.js';
-import { seaSinkAt, battlePlayRadius, isBattleRegionCell } from '../battle/battleRules.js';
+import { seaSinkAt, battlePlayRadius, playRadiusAt, isBattleRegionCell } from '../battle/battleRules.js';
 
 export { SHIP, SHIP_REJECTIONS };
 
@@ -136,7 +136,8 @@ function radialBand(centre, x, z) {
 export function shipEnv(gameState, now = shipServerNow(gameState)) {
 	if (inWorldSea(gameState)) return worldShipEnv(gameState, now);
 	const battle = gameState?.activeBattle || null;
-	const radius = battlePlayRadius(battle);
+	// Tide: inside the sea wall (it moves in as the tide rises).
+	const radius = battle?.centre ? playRadiusAt(battle, now) : battlePlayRadius(battle);
 	let standing = null;
 	return {
 		now,

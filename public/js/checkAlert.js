@@ -28,6 +28,7 @@ import { clearChessSelection, clearStaleChessSelection } from './chessInteractio
 import { showToastMessage, topHudBottom } from './showToastMessage.js';
 import { updateGameStatusDisplay } from './createLoadingIndicator.js';
 import { playSound } from './audio/soundManager.js';
+import { onIceThaw } from './ice/iceEvents.js';
 
 function playCheckSound(name) {
 	// (the Viking set has an alarm; the standard set stays silent here —
@@ -246,11 +247,18 @@ function formatCountdown(ms) {
 	return seconds >= 10 ? Math.ceil(seconds).toString() : seconds.toFixed(1);
 }
 
+// The deadline the countdown runs to. Held while the realm is frozen for
+// a server restart (js/ice/), then moved on by the time spent frozen —
+// the server moves the check's own deadline by the same (worldClock.js).
+let countdownDeadline = 0;
+
 function startCountdown(deadlineAt) {
 	if (countdownTimer) clearInterval(countdownTimer);
+	countdownDeadline = Number(deadlineAt) || 0;
 	let ticks = 0;
 	const render = () => {
-		const remaining = deadlineAt - Date.now();
+		if (getGameState()?.frozen) return;
+		const remaining = countdownDeadline - Date.now();
 		const el = document.getElementById(COUNTDOWN_ID);
 		if (!el) return;
 		// (the HUD reflows as the turn changes: Skip move, the stack)
@@ -540,8 +548,15 @@ function reconcile(pendingCheck) {
 	}
 
 	gameState.pendingCheck = pendingCheck;
-	const sig = `${pendingCheck.defenderId}:${pendingCheck.attackerId}:${pendingCheck.startedAt}`;
-	if (sig === lastCheckSig) return;
+	// (keyed by when it began, before any restart moved its clocks on:
+	// a thawed check is the same check, not a new one to announce)
+	const began = Number(pendingCheck.startedAt) - (Number(pendingCheck.clockShiftMs) || 0);
+	const sig = `${pendingCheck.defenderId}:${pendingCheck.attackerId}:${began}`;
+	if (sig === lastCheckSig) {
+		const deadline = Number(pendingCheck.deadlineAt);
+		if (countdownTimer && Number.isFinite(deadline) && deadline !== countdownDeadline) countdownDeadline = deadline;
+		return;
+	}
 	lastCheckSig = sig;
 	cameraFlown = false;
 
@@ -632,6 +647,14 @@ export function isDefenderInCheck() {
 let pollHandle = null;
 export function initCheckAlert() {
 	if (pollHandle) return;
+	// Thawed after a server restart: the clock was held, so it moves on
+	// by as much as the server moved the check's deadline (its snapshot
+	// then confirms it).
+	try {
+		onIceThaw((shiftMs) => {
+			if (countdownTimer && countdownDeadline) countdownDeadline += shiftMs;
+		});
+	} catch (_e) { /* no ice in this build */ }
 	pollHandle = setInterval(() => {
 		const gameState = getGameState();
 		if (!gameState) return;

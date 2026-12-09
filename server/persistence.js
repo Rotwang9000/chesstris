@@ -121,10 +121,17 @@ function maybeRollBackup() {
  * records already carry all the persistent fields we care about
  * (cooldowns, balance, AI metadata, etc.); we just drop runtime-only
  * helpers like AI strategy callbacks.
+ *
+ * @param {Object} [opts]
+ * @param {number} [opts.frozenAt] the save is a freeze for a restart
+ *   (world/freeze.js): recorded so boot moves every play clock on by the
+ *   time it was down (world/worldClock.js), and an active pause is kept
+ *   (boot re-arms its auto-resume, pauseService.rehydrate).
  */
-function buildSnapshot() {
+function buildSnapshot({ frozenAt = null } = {}) {
 	const world = World.getWorld();
 	if (!world) return null;
+	const frozen = Number.isFinite(Number(frozenAt)) && Number(frozenAt) > 0;
 
 	const persistablePlayers = {};
 	for (const [id, p] of Object.entries(world.players)) {
@@ -158,6 +165,11 @@ function buildSnapshot() {
 			// Dropping these on restart would orphan live arena seats.
 			battleId: p.battleId || null,
 			controlledBy: p.controlledBy || null,
+			// A REAL player's "holds a battle seat" stamp. Without it the
+			// boot ghost sweep reaped a guest mid-battle (no world pieces
+			// under the real id), and after a deploy they came back as a
+			// stranger with no seat: the battle vanished from their screen.
+			activeBattleId: p.activeBattleId || null,
 			// Hash of the owner's session secret (server/security/
 			// playerSession.js). Dropping it would make every guest
 			// unreclaimable after a restart.
@@ -178,16 +190,21 @@ function buildSnapshot() {
 			kingEscapes: Number(p.kingEscapes) || 0,
 			eliminatedAt: p.eliminatedAt || null,
 			// The pause allowance survives; an active pause does not (its
-			// auto-resume timer doesn't survive a restart either).
+			// auto-resume timer doesn't survive a restart either) — unless
+			// the save is a freeze, which resumes exactly where it stopped.
 			pauseState: p.pauseState && typeof p.pauseState === 'object'
-				? { ...p.pauseState, active: false, pausedAt: 0 }
+				? (frozen && p.pauseState.active
+					? { ...p.pauseState }
+					: { ...p.pauseState, active: false, pausedAt: 0 })
 				: null,
+			...(frozen && p.paused === true && p.pauseState && p.pauseState.active ? { paused: true } : {}),
 		};
 	}
 
 	return {
 		version: CURRENT_VERSION,
 		savedAt: new Date().toISOString(),
+		...(frozen ? { frozenAt: Number(frozenAt) } : {}),
 		world: {
 			id: world.id,
 			createdAt: world.createdAt,
@@ -244,10 +261,13 @@ function writeSnapshotSync(snapshot) {
 	fs.renameSync(tmpFile, STATE_FILE);
 }
 
-/** Save the world right now (synchronous, safe for shutdown hooks). */
-function saveWorldSync() {
+/**
+ * Save the world right now (synchronous, safe for shutdown hooks).
+ * @param {{frozenAt?: number}} [opts] see buildSnapshot
+ */
+function saveWorldSync(opts = {}) {
 	try {
-		const snapshot = buildSnapshot();
+		const snapshot = buildSnapshot(opts);
 		if (!snapshot) {
 			console.log('[Persistence] Nothing to save (world not initialised).');
 			return false;
@@ -258,7 +278,7 @@ function saveWorldSync() {
 		const w = snapshot.world;
 		const cellCount = Object.keys(w.board.cells || {}).length;
 		const playerCount = Object.keys(w.players || {}).length;
-		console.log(`[Persistence] World saved (${cellCount} cells, ${playerCount} players).`);
+		console.log(`[Persistence] World saved (${cellCount} cells, ${playerCount} players)${snapshot.frozenAt ? ', frozen' : ''}.`);
 		const m = metrics();
 		if (m && m.recordSaveResult) m.recordSaveResult(true);
 		return true;

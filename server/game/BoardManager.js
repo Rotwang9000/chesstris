@@ -10,6 +10,13 @@ const moveAudit = require('./moveAudit');
 const pieceLifecycle = require('./pieces');
 const { shelterRefuge } = require('../world/shelterRefuge');
 
+/**
+ * How far (Chebyshev squares) an airborne piece left over open water by
+ * a line clear may flutter back towards its king onto free ground
+ * before it falls in (see `BoardManager._airborneHopSquare`).
+ */
+const AIRBORNE_HOP_RADIUS = 2;
+
 class BoardManager {
 	/**
 	 * Create an empty board
@@ -503,6 +510,15 @@ class BoardManager {
 		// AND a column the same tick.
 		if (clearedRows.length > 0 || clearedCols.length > 0) {
 			this._applyGravityTowardsKing(game, clearedRows, clearedCols);
+			// Which cleared line(s) each airborne piece was lifted off, so
+			// one left over water can drop straight back along it.
+			const rowSet = new Set(clearedRows);
+			const colSet = new Set(clearedCols);
+			for (const airborne of airbornePieces) {
+				airborne.axes = [];
+				if (rowSet.has(airborne.z)) airborne.axes.push('z');
+				if (colSet.has(airborne.x)) airborne.axes.push('x');
+			}
 			this.recalculateBoardBoundaries(game.board);
 		}
 
@@ -887,8 +903,11 @@ class BoardManager {
 	 * Resolve the fate of each airborne piece after gravity has
 	 * shifted cells around. The rules (per user spec):
 	 *
-	 *   • If no cell exists at the piece's `(x, z)` → piece falls
-	 *     into the water (removed, reason `fell_to_water`).
+	 *   • If no cell exists at the piece's `(x, z)` → the piece
+	 *     flutters back towards its own king onto free ground up to two
+	 *     squares away (`hopped: true`); with no such square it falls into
+	 *     the water (removed, reason `fell_to_water`). See
+	 *     `_resolveUnsupportedPiece`.
 	 *   • If a cell exists and is empty of other chess pieces →
 	 *     piece lands safely; we re-add its chess marker.
 	 *   • If a cell exists with another chess piece on it → the
@@ -909,127 +928,275 @@ class BoardManager {
 	 * @returns {Array<Object>}  Outcomes (see above).
 	 */
 	settleAirbornePieces(game, airbornePieces, options = {}) {
-		const outcomes = [];
-		if (!Array.isArray(airbornePieces) || airbornePieces.length === 0) return outcomes;
-		if (!game || !Array.isArray(game.chessPieces)) return outcomes;
+		if (!Array.isArray(airbornePieces) || airbornePieces.length === 0) return [];
+		if (!game || !Array.isArray(game.chessPieces)) return [];
 
 		const { activityLog = null } = options;
+		// One slot per airborne record, so the outcomes keep the input
+		// order even though the pieces with nothing under them are
+		// resolved in a second pass (see below).
+		const slots = new Array(airbornePieces.length).fill(null);
+		const unsupported = [];
 
-		for (const airborne of airbornePieces) {
+		airbornePieces.forEach((airborne, index) => {
 			const piece = game.chessPieces.find(
 				p => p && String(p.id) === String(airborne.pieceId)
 			);
 			if (!piece) {
 				// Piece was already removed by some other system
 				// (rare, but possible during heavy cascades).
-				outcomes.push({
+				slots[index] = {
 					pieceId: airborne.pieceId,
 					pieceOwner: airborne.pieceOwner || null,
 					x: airborne.x,
 					z: airborne.z,
 					outcome: 'gone',
-				});
-				continue;
+				};
+				return;
 			}
-			const pieceOwner = piece.player != null ? String(piece.player) : null;
 
 			// The piece's position is the canonical destination; gravity
 			// never moves a piece on a cleared line (it's airborne) so
 			// this should still be `airborne.{x,z}` — guard anyway.
 			const targetX = Number.isFinite(piece.position?.x) ? piece.position.x : airborne.x;
 			const targetZ = Number.isFinite(piece.position?.z) ? piece.position.z : airborne.z;
-			const key = `${targetX},${targetZ}`;
-			const cellContents = game.board.cells[key];
+			const cellContents = game.board.cells[`${targetX},${targetZ}`];
 
 			// Only real ground counts: a square holding nothing but chess
 			// / centre / special markers is open water to the player (the
 			// client draws no tile for it), and "landing" there left the
 			// piece hovering.
 			if (!Array.isArray(cellContents) || !cellContents.some(cells.isStandableItem)) {
-				// A sheltered kingdom's piece steps to its own ground instead.
-				const refuge = shelterRefuge(game, piece);
-				if (refuge) {
-					moveAudit.gravity(piece, { x: targetX, z: targetZ }, refuge, { note: 'sheltered: kept out of the water' });
-					pieceLifecycle.relocatePiece(game, piece, refuge);
-					outcomes.push({
-						pieceId: airborne.pieceId,
-						pieceOwner,
-						x: refuge.x,
-						z: refuge.z,
-						outcome: 'landed',
-						sheltered: true,
-					});
-					continue;
-				}
-				// No cell beneath — fall into the water.  Kings get a
-				// chance to spend a life and respawn at home first.
-				pieceLifecycle.removePiece(game, piece, {
-					reason: pieceLifecycle.REMOVAL_REASONS.FELL_TO_WATER,
-					activityLog,
-					kingLifeService: this.kingLifeService || null,
-				});
-				outcomes.push({
-					pieceId: airborne.pieceId,
-					pieceOwner,
-					x: targetX,
-					z: targetZ,
-					outcome: 'fell',
-				});
-				continue;
+				unsupported.push({ index, airborne, piece, targetX, targetZ });
+				return;
 			}
+			slots[index] = this._landAirbornePiece(game, airborne, piece, targetX, targetZ, activityLog);
+		});
 
-			// Look for an existing chess marker that ISN'T us. If
-			// found, that piece is knocked off — but only if the piece
-			// really stands here. A marker whose piece is recorded on
-			// another square is a leftover; knocking "it" off would
-			// delete a piece somewhere else on the board. Drop the
-			// leftover marker instead.
-			let bumpedPieceId = null;
-			for (const blockerMarker of cellContents.slice()) {
-				if (!blockerMarker || blockerMarker.type !== cells.CHESS_TYPE) continue;
-				const blockerId = cells.markerPieceId(blockerMarker);
-				if (blockerId === String(piece.id)) continue;
-				const blockerPiece = blockerId
-					? game.chessPieces.find(p => p && String(p.id) === blockerId)
-					: null;
-				const blockerIsHere = !!(blockerPiece && blockerPiece.position
-					&& blockerPiece.position.x === targetX
-					&& blockerPiece.position.z === targetZ);
-				const blockerRefuge = blockerIsHere ? shelterRefuge(game, blockerPiece) : null;
-				if (blockerRefuge) {
-					// (a sheltered kingdom's piece makes room rather than going over the side)
-					moveAudit.gravity(blockerPiece, { x: targetX, z: targetZ }, blockerRefuge, { note: `sheltered: made room for ${piece.id}` });
-					pieceLifecycle.relocatePiece(game, blockerPiece, blockerRefuge);
-				} else if (blockerIsHere) {
-					pieceLifecycle.removePiece(game, blockerPiece, {
-						reason: pieceLifecycle.REMOVAL_REASONS.KNOCKED_OFF,
-						activityLog,
-						kingLifeService: this.kingLifeService || null,
-						note: `knocked off by ${piece.id}`,
-					});
-					bumpedPieceId = blockerId;
-				} else if (blockerId) {
-					const live = game.board.cells[key];
-					if (Array.isArray(live)) game.board.cells[key] = live.filter(item => item !== blockerMarker);
-				}
+		// Second pass: the pieces with no ground under them. They go
+		// after every piece that lands in place, so a hop can never pick
+		// a square another airborne piece is about to land on (and be
+		// knocked off it a moment later).
+		if (unsupported.length > 0) {
+			const kings = this._collectPlayerKingCoords(game);
+			for (const { index, airborne, piece, targetX, targetZ } of unsupported) {
+				slots[index] = this._resolveUnsupportedPiece(
+					game, airborne, piece, targetX, targetZ, kings, activityLog
+				);
 			}
-
-			// Re-add (or refresh) our chess marker on the cell. Strip
-			// any stale marker for our own id first so we end up with
-			// at most one chess entry.
-			pieceLifecycle.relocatePiece(game, piece, { x: targetX, z: targetZ });
-
-			outcomes.push({
-				pieceId: airborne.pieceId,
-				pieceOwner,
-				x: targetX,
-				z: targetZ,
-				outcome: 'landed',
-				...(bumpedPieceId ? { bumpedPieceId } : {}),
-			});
 		}
 
-		return outcomes;
+		return slots.filter(Boolean);
+	}
+
+	/**
+	 * An airborne piece with ground under it lands there, knocking off
+	 * any other piece really standing on that square.
+	 * @private
+	 */
+	_landAirbornePiece(game, airborne, piece, targetX, targetZ, activityLog) {
+		const pieceOwner = piece.player != null ? String(piece.player) : null;
+		const key = `${targetX},${targetZ}`;
+		const cellContents = game.board.cells[key];
+
+		// Look for an existing chess marker that ISN'T us. If
+		// found, that piece is knocked off — but only if the piece
+		// really stands here. A marker whose piece is recorded on
+		// another square is a leftover; knocking "it" off would
+		// delete a piece somewhere else on the board. Drop the
+		// leftover marker instead.
+		let bumpedPieceId = null;
+		for (const blockerMarker of cellContents.slice()) {
+			if (!blockerMarker || blockerMarker.type !== cells.CHESS_TYPE) continue;
+			const blockerId = cells.markerPieceId(blockerMarker);
+			if (blockerId === String(piece.id)) continue;
+			const blockerPiece = blockerId
+				? game.chessPieces.find(p => p && String(p.id) === blockerId)
+				: null;
+			const blockerIsHere = !!(blockerPiece && blockerPiece.position
+				&& blockerPiece.position.x === targetX
+				&& blockerPiece.position.z === targetZ);
+			const blockerRefuge = blockerIsHere ? shelterRefuge(game, blockerPiece) : null;
+			if (blockerRefuge) {
+				// (a sheltered kingdom's piece makes room rather than going over the side)
+				moveAudit.gravity(blockerPiece, { x: targetX, z: targetZ }, blockerRefuge, { note: `sheltered: made room for ${piece.id}` });
+				pieceLifecycle.relocatePiece(game, blockerPiece, blockerRefuge);
+			} else if (blockerIsHere) {
+				pieceLifecycle.removePiece(game, blockerPiece, {
+					reason: pieceLifecycle.REMOVAL_REASONS.KNOCKED_OFF,
+					activityLog,
+					kingLifeService: this.kingLifeService || null,
+					note: `knocked off by ${piece.id}`,
+				});
+				bumpedPieceId = blockerId;
+			} else if (blockerId) {
+				const live = game.board.cells[key];
+				if (Array.isArray(live)) game.board.cells[key] = live.filter(item => item !== blockerMarker);
+			}
+		}
+
+		// Re-add (or refresh) our chess marker on the cell. Strip
+		// any stale marker for our own id first so we end up with
+		// at most one chess entry.
+		pieceLifecycle.relocatePiece(game, piece, { x: targetX, z: targetZ });
+
+		return {
+			pieceId: airborne.pieceId,
+			pieceOwner,
+			x: targetX,
+			z: targetZ,
+			outcome: 'landed',
+			...(bumpedPieceId ? { bumpedPieceId } : {}),
+		};
+	}
+
+	/**
+	 * An airborne piece whose own square is open water after gravity.
+	 * In order:
+	 *
+	 *   1. It flutters back towards its own king onto the nearest free
+	 *      ground, at most `AIRBORNE_HOP_RADIUS` (2) squares away — see
+	 *      `_airborneHopSquare`. Gravity only ever slides land TOWARDS
+	 *      its owner's king, so nothing closes the gap when the cleared
+	 *      line was the edge of the owner's land (nothing of theirs
+	 *      beyond it — the usual case: you build forward and stand on
+	 *      your newest row) or lay between two kingdoms (each side's
+	 *      land is already on its own king's side). The piece used to
+	 *      drown with its own ground right behind it: battle 6S8A52
+	 *      (2026-12-09) lost a pawn and a knight from the row just in
+	 *      front of their own pawn line, then another pawn the same
+	 *      way a minute later.
+	 *   2. A sheltered kingdom's piece steps to its own ground further
+	 *      afield (world/shelterRefuge.js).
+	 *   3. Otherwise it falls into the water. Kings get a chance to
+	 *      spend a life and respawn at home first.
+	 * @private
+	 */
+	_resolveUnsupportedPiece(game, airborne, piece, targetX, targetZ, kings, activityLog) {
+		const pieceOwner = piece.player != null ? String(piece.player) : null;
+		const from = { x: targetX, z: targetZ };
+
+		const hop = this._airborneHopSquare(game, piece, from, kings, airborne.axes);
+		if (hop) {
+			moveAudit.gravity(piece, from, hop, { note: 'airborne: fluttered onto the ground beside it' });
+			pieceLifecycle.relocatePiece(game, piece, hop);
+			return {
+				pieceId: airborne.pieceId,
+				pieceOwner,
+				x: hop.x,
+				z: hop.z,
+				outcome: 'landed',
+				hopped: true,
+			};
+		}
+
+		// A sheltered kingdom's piece steps to its own ground instead.
+		const refuge = shelterRefuge(game, piece);
+		if (refuge) {
+			moveAudit.gravity(piece, from, refuge, { note: 'sheltered: kept out of the water' });
+			pieceLifecycle.relocatePiece(game, piece, refuge);
+			return {
+				pieceId: airborne.pieceId,
+				pieceOwner,
+				x: refuge.x,
+				z: refuge.z,
+				outcome: 'landed',
+				sheltered: true,
+			};
+		}
+
+		pieceLifecycle.removePiece(game, piece, {
+			reason: pieceLifecycle.REMOVAL_REASONS.FELL_TO_WATER,
+			activityLog,
+			kingLifeService: this.kingLifeService || null,
+		});
+		return {
+			pieceId: airborne.pieceId,
+			pieceOwner,
+			x: targetX,
+			z: targetZ,
+			outcome: 'fell',
+		};
+	}
+
+	/**
+	 * The square an unsupported airborne piece flutters to: a square
+	 * within `AIRBORNE_HOP_RADIUS` that is nearer the piece's own king
+	 * (its home zone, for a king), is real ground (not a longship deck)
+	 * and has no piece on it. The adjacent ring is tried before the one
+	 * two squares out; within a ring, the square straight back along the
+	 * cleared line's axis (the way clearing gravity runs) first, then
+	 * nearest the king, straight before diagonal. Two squares, not one, because the ground right
+	 * behind a piece on the row in front of its own pawns is usually
+	 * its own pawns: the 6S8A52 knight on (2003,1997) had pawns on
+	 * (2002,1996) and (2003,1996), and its own empty starting square
+	 * (2002,1995) two squares back. Never onto another piece (a rescue
+	 * must not knock anything off) and never outwards, so a clear still
+	 * drowns a raider whose way home is water. Null when there's no
+	 * such square (the piece falls).
+	 * @private
+	 */
+	_airborneHopSquare(game, piece, from, kings, axes = []) {
+		const owner = piece.player != null ? String(piece.player) : null;
+		const isKing = String(piece.type || '').toUpperCase() === 'KING';
+		// A king steers by its home zone; anything else by its king.
+		let anchor = null;
+		if (!isKing && owner && kings[owner]) {
+			anchor = kings[owner];
+		} else if (owner && game.homeZones && game.homeZones[owner]) {
+			const zone = game.homeZones[owner];
+			anchor = {
+				x: zone.x + ((zone.width || 8) - 1) / 2,
+				z: zone.z + ((zone.height || 2) - 1) / 2,
+			};
+		}
+
+		// No king and no home to fall back towards: no direction to
+		// flutter in, so the old rule stands.
+		if (!anchor) return null;
+		const distSq = (x, z) => (x - anchor.x) ** 2 + (z - anchor.z) ** 2;
+		const startDist = distSq(from.x, from.z);
+		// Straight back along a cleared row (z) / column (x): towards the
+		// king on that axis, no sideways drift.
+		const backZ = Array.isArray(axes) && axes.includes('z') ? Math.sign(anchor.z - from.z) : 0;
+		const backX = Array.isArray(axes) && axes.includes('x') ? Math.sign(anchor.x - from.x) : 0;
+		const isStraightBack = (dx, dz) => (backZ !== 0 && dx === 0 && Math.sign(dz) === backZ)
+			|| (backX !== 0 && dz === 0 && Math.sign(dx) === backX);
+
+		const occupied = new Set();
+		for (const other of game.chessPieces) {
+			if (!other || other === piece || !other.position) continue;
+			occupied.add(`${other.position.x},${other.position.z}`);
+		}
+
+		const candidates = [];
+		const r = AIRBORNE_HOP_RADIUS;
+		for (let dz = -r; dz <= r; dz++) {
+			for (let dx = -r; dx <= r; dx++) {
+				if (dx === 0 && dz === 0) continue;
+				const x = from.x + dx;
+				const z = from.z + dz;
+				const key = `${x},${z}`;
+				if (occupied.has(key)) continue;
+				const items = game.board.cells[key];
+				if (!Array.isArray(items) || !items.some(cells.isStandableItem)) continue;
+				if (cells.hasChess(items) || cells.hasShip(items)) continue;
+				const kingDist = distSq(x, z);
+				if (kingDist >= startDist) continue;   // never outwards
+				const ring = Math.max(Math.abs(dx), Math.abs(dz));
+				const diagonal = dx !== 0 && dz !== 0 ? 1 : 0;
+				const back = isStraightBack(dx, dz) ? 0 : 1;
+				candidates.push({ x, z, ring, back, kingDist, diagonal });
+			}
+		}
+		if (candidates.length === 0) return null;
+		candidates.sort((a, b) => (a.ring - b.ring)
+			|| (a.back - b.back)
+			|| (a.kingDist - b.kingDist)
+			|| (a.diagonal - b.diagonal)
+			|| (a.z - b.z)
+			|| (a.x - b.x));
+		return { x: candidates[0].x, z: candidates[0].z };
 	}
 
 	/**

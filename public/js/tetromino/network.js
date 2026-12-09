@@ -20,6 +20,7 @@ import { cleanupCurrentTetromino, cleanupGhostPiece } from './rendering.js';
 import { armSkipDropTimer } from '../skipChessButton.js';
 import { markKingdomProgress } from '../auth/saveReminder.js';
 import { applyServerPieces } from './dealer.js';
+import { CONNECTION_LOST_TEXT } from '../utils/reconnectRecovery.js';
 
 let _onPlacementFailure = null;
 
@@ -37,8 +38,9 @@ function showLocalPlacementEffect(tetrominoData, gameState) {
 async function ensureConnectedAndSend(serverData) {
 	if (!NetworkManager.isConnected()) {
 		console.log('Not connected to server. Attempting to reconnect...');
+		// (the same words as the disconnect notice, so the two show as one)
 		if (typeof showToastMessage === 'function') {
-			showToastMessage('Connection lost. Attempting to reconnect...');
+			showToastMessage(CONNECTION_LOST_TEXT);
 		}
 		const connected = await NetworkManager.ensureConnected(null, 5);
 		if (!connected) {
@@ -46,6 +48,7 @@ async function ensureConnectedAndSend(serverData) {
 			return {
 				success: false,
 				reason: 'network_error',
+				transport: true,
 				message: 'Unable to connect to server after multiple attempts. Please refresh the page.',
 			};
 		}
@@ -64,6 +67,7 @@ async function ensureConnectedAndSend(serverData) {
 				return {
 					success: false,
 					reason: 'network_error',
+					transport: true,
 					message: 'Failed to rejoin game after reconnection',
 				};
 			}
@@ -110,18 +114,26 @@ async function ensureConnectedAndSend(serverData) {
 
 		// The server answered (its reply is in details): a refusal, never a
 		// network error — "No connected path to your king" contains
-		// 'connect'.
-		const answered = !!(error && error.details && error.reason !== 'network_error');
-		const isNetworkError = !answered && (error.message?.includes('connect')
-			|| error.message?.includes('network')
-			|| error.message?.includes('timeout')
-			|| !NetworkManager.isConnected());
+		// 'connect', and an answer without a reason ('in_check') is still
+		// an answer. Only `transport` (no reply came: the connection went
+		// with the drop in flight, or the server never answered) is a
+		// lost connection.
+		const transport = error?.transport === true;
+		const answered = !transport && !!(error?.details || error?.error?.details);
+		const isNetworkError = transport || (!answered && (
+			error?.message?.includes('connect')
+			|| error?.message?.includes('network')
+			|| error?.message?.includes('timeout')
+			|| !NetworkManager.isConnected()));
 
 		if (isNetworkError) {
+			// Said once, in the reconnect notice's words; the snapshot
+			// after the reconnect shows whether it landed.
 			return {
 				success: false,
 				reason: 'network_error',
-				message: 'Network error during placement submission',
+				transport: true,
+				message: CONNECTION_LOST_TEXT,
 			};
 		}
 
@@ -130,9 +142,10 @@ async function ensureConnectedAndSend(serverData) {
 		// reach a toast.
 		const friendly = [error.details?.message, error.message]
 			.find(m => typeof m === 'string' && m && !/^[a-z]+(_[a-z]+)+$/.test(m));
+		const details = error?.details || error?.error?.details;
 		return {
 			success: false,
-			reason: error.details?.reason || error.reason || 'validation_error',
+			reason: details?.reason || error?.reason || 'validation_error',
 			message: friendly || undefined,
 			error,
 		};

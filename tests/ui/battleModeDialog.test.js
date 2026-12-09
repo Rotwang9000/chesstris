@@ -261,8 +261,9 @@ describe('battleMode client', () => {
 		await new Promise(resolve => setTimeout(resolve, 0));
 
 		expect(mockSocket.emit).toHaveBeenCalledWith(
-			// A rematch keeps the finished battle's edition (standard here).
-			'battle_create', { seatCount: 2, botDifficulty: 'hard', mode: 'classic', edition: 'standard' }, expect.any(Function)
+			// A rematch keeps the finished battle's edition (standard here);
+			// an old classic battle comes back as Tide (Classic is gone).
+			'battle_create', { seatCount: 2, botDifficulty: 'hard', mode: 'tide', edition: 'standard' }, expect.any(Function)
 		);
 		expect(mockSocket.emit).toHaveBeenCalledWith(
 			'battle_start', { battleId: 'NEXT01' }, expect.any(Function)
@@ -410,12 +411,15 @@ describe('battleMode client', () => {
 		const [, diffSelect, modeSelect] = selects;
 		expect([...diffSelect.options].map(o => o.value))
 			.toEqual(['auto', 'easy', 'medium', 'hard']);
-		// Quick (the rising sea) is the default; Classic is the opt-out.
-		expect([...modeSelect.options].map(o => o.value)).toEqual(['quick', 'classic']);
+		// Quick is the default; Tide is the ~20 min game. No Classic:
+		// anything longer is the main game.
+		expect([...modeSelect.options].map(o => o.value)).toEqual(['quick', 'tide']);
+		expect([...modeSelect.options].map(o => o.textContent)).toEqual(['🌊 Quick · 6–8 min', '⚓ Tide · ~20 min']);
 		expect(modeSelect.value).toBe('quick');
+		expect(dialog.textContent).toContain('Longer? Play the main game.');
 
 		diffSelect.value = 'hard';
-		modeSelect.value = 'classic';
+		modeSelect.value = 'tide';
 		const createBtn = [...dialog.querySelectorAll('button')]
 			.find(b => b.textContent === 'Create battle');
 		createBtn.click();
@@ -424,9 +428,32 @@ describe('battleMode client', () => {
 
 		expect(mockSocket.emit).toHaveBeenCalledWith(
 			'battle_create',
-			expect.objectContaining({ seatCount: 2, botDifficulty: 'hard', mode: 'classic' }),
+			expect.objectContaining({ seatCount: 2, botDifficulty: 'hard', mode: 'tide' }),
 			expect.any(Function)
 		);
+	});
+
+	test('a saved classic choice becomes tide; anything else quick', () => {
+		expect(battleMode.normaliseModeChoice('classic')).toBe('tide');
+		expect(battleMode.normaliseModeChoice('tide')).toBe('tide');
+		expect(battleMode.normaliseModeChoice(undefined)).toBe('quick');
+		expect(battleMode.normaliseModeChoice('nonsense')).toBe('quick');
+	});
+
+	test('battle_sea adopts a newer sea and ignores a stale one', () => {
+		const sea = (rev, holds) => ({ v: 2, kind: 'tide', rev, startsAt: 1000, endsAt: 2000, outerBand: 16, fronts: 0, stepMs: 100, warningMs: 10, holds, decided: holds.length - 1, shorers: [] });
+		emitServerEvent('battle_started', { battle: activeBattle({ mode: 'tide', sea: sea(0, []) }) });
+		const battle = gameState.activeBattle;
+		expect(battle.sea.rev).toBe(0);
+		emitServerEvent('battle_sea', { battleId: battle.id, sea: sea(2, [15000]) });
+		expect(gameState.activeBattle.sea).toMatchObject({ rev: 2, holds: [15000] });
+		emitServerEvent('battle_sea', { battleId: battle.id, sea: sea(1, []) });
+		expect(gameState.activeBattle.sea).toMatchObject({ rev: 2, holds: [15000] });
+		emitServerEvent('battle_sea', { battleId: 'someone-else', sea: sea(9, []) });
+		expect(gameState.activeBattle.sea.rev).toBe(2);
+		// Re-adoption (resume, a late battle_started) refreshes it too.
+		emitServerEvent('battle_started', { battle: activeBattle({ mode: 'tide', sea: sea(3, [15000, 15000]) }) });
+		expect(gameState.activeBattle.sea).toMatchObject({ rev: 3, holds: [15000, 15000] });
 	});
 
 	test('the URL carries the battle code during a battle and sheds it after', () => {

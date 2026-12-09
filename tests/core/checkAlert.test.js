@@ -140,3 +140,47 @@ describe('checkAlert — defender escape window', () => {
 		expect(mockGameState.turnPhase).toBe('chess');
 	});
 });
+
+describe('checkAlert — a check thawed after a server restart', () => {
+	let checkAlert;
+
+	beforeEach(() => {
+		jest.resetModules();
+		mockShowToast.mockClear();
+		document.body.innerHTML = '';
+		mockGameState = {
+			localPlayerId: 'p1',
+			turnPhase: 'tetris',
+			currentTetromino: { type: 'T' },
+			processingMove: false,
+		};
+		checkAlert = require('../../public/js/checkAlert.js');
+	});
+
+	it('is the same check, not a new one to announce, once its clocks moved on', () => {
+		const check = makeCheck();
+		checkAlert.onCheckStart(check);
+		const toasts = mockShowToast.mock.calls.length;
+		expect(toasts).toBeGreaterThan(0);
+
+		// The server moved startedAt/deadlineAt on by the 7 s it was away.
+		const thawed = {
+			...check,
+			startedAt: check.startedAt + 7000,
+			deadlineAt: check.deadlineAt + 7000,
+			clockShiftMs: 7000,
+		};
+		checkAlert.onCheckStart(thawed);
+
+		expect(mockShowToast.mock.calls.length).toBe(toasts);
+		expect(mockGameState.pendingCheck).toBe(thawed);
+	});
+
+	it('still announces a genuinely new check that started later', () => {
+		checkAlert.onCheckStart(makeCheck());
+		const toasts = mockShowToast.mock.calls.length;
+		checkAlert.onCheckClear();
+		checkAlert.onCheckStart(makeCheck({ startedAt: 9000 }));
+		expect(mockShowToast.mock.calls.length).toBeGreaterThan(toasts);
+	});
+});

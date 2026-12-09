@@ -187,14 +187,16 @@ describe('a rider reads aboard its longship', () => {
 		expect(letter.userData.vkGhosted).toBeUndefined();
 	});
 
-	test("the red beacon over a marked raider keeps its own look: no matte, rim or ghost", () => {
+	test("the banner (and any old beacon parts) over a marked raider keep their own look: no matte, rim or ghost", () => {
 		const { mesh } = pieceMesh('m', { color: 0xd03cc8 });
 		const beacon = new THREE.Group();
 		beacon.name = 'threat-beacon';
 		const beam = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.1, 7, 8, 1, true), new THREE.MeshBasicMaterial({ color: 0xff2020 }));
 		const ring = new THREE.Mesh(new THREE.RingGeometry(0.3, 0.4, 16), new THREE.MeshBasicMaterial({ color: 0xff2020 }));
 		ring.name = 'threat-ring';
-		beacon.add(beam, ring);
+		const banner = new THREE.Sprite(new THREE.SpriteMaterial({ map: new THREE.Texture() }));
+		banner.name = 'threat-banner';
+		beacon.add(beam, ring, banner);
 		mesh.add(beacon);
 		gameState.board.cells = { '0,-1': [shipItem(), { type: 'chess', pieceId: 'm' }] };
 		R.syncShips(gameState, boardGroup, THREE, cellsWithShip());
@@ -206,6 +208,8 @@ describe('a rider reads aboard its longship', () => {
 			expect(part.userData.vkOrigMat).toBeUndefined();
 			expect(part.material.color.getHex()).toBe(0xff2020);
 		}
+		expect(banner.children).toHaveLength(0);
+		expect(banner.userData.vkGhosted).toBeUndefined();
 		expect(ghostsOf(mesh).length).toBeGreaterThan(0);              // the piece itself still has its ghost
 	});
 

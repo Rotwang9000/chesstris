@@ -28,8 +28,8 @@
 const Sessions = require('../world/Sessions');
 const rules = require('./shipRules');
 const { isVikingBattle } = require('./edition');
-const { isInsidePlayArea, playRadiusForSeats } = require('./geometry');
-const { isSunk } = require('./sea');
+const { isInsidePlayArea, playRadiusForSeats, radialBand } = require('./geometry');
+const { isSunk, isTide, playRadiusAt, planOf } = require('./sea');
 // Lazy: worldShips → geometry/shipRules only, but keep the load order loose.
 const worldShips = () => require('../world/worldShips');
 
@@ -63,7 +63,8 @@ function vikingBattleOf(world, playerId) {
 /** The board/sea accessors the pure rules need, bound to one battle. */
 function boardEnv(world, battle, now = Date.now()) {
 	const cells = (world && world.board && world.board.cells) || {};
-	const radius = playRadiusOf(battle);
+	// Tide: inside the sea wall (it moves in as the tide rises).
+	const radius = battle && battle.centre ? playRadiusAt(battle, now) : playRadiusOf(battle);
 	// Built on first use: most sail checks never meet a cell-less square.
 	let standing = null;
 	return {
@@ -437,11 +438,63 @@ function noteSinking(world, battle, x, z) {
  * Hemmed in: real land (not water, not another ship) on all four sides
  * it could sail. Such a ship can never move again (same rule as the
  * shared world, worldShips.isTrapped).
+ *
+ * `battle` given and in Tide: the moving sea wall is not land here. A
+ * ship the wall closed round (a gap the wall left for it) keeps its
+ * crew until the tide takes that band.
  */
-function isTrapped(world, x, z) {
+function isTrapped(world, x, z, battle = null) {
 	const cells = world.board.cells;
+	const wallIsWater = !!battle && isTide(battle);
 	return [[1, 0], [-1, 0], [0, 1], [0, -1]]
-		.every(([dx, dz]) => rules.isLandCell(cells[keyOf(x + dx, z + dz)] || null));
+		.every(([dx, dz]) => {
+			const cell = cells[keyOf(x + dx, z + dz)] || null;
+			if (wallIsWater && isWallCell(cell, battle)) return false;
+			return rules.isLandCell(cell);
+		});
+}
+
+/** Does this cell hold this battle's ring wall? */
+function isWallCell(cell, battle) {
+	return Array.isArray(cell) && cell.some(item => item && item.battleRing != null
+		&& String(item.battleRing) === String(battle.id));
+}
+
+/**
+ * Tide (Viking): which seats have rowers shoring up the sea wall right
+ * now. A ship counts for the seat that holds it now if:
+ *   • that seat is alive (`isAlive`);
+ *   • it has sailed at least once (`readyAt > 0`: a ship still at its
+ *     first mooring as the wall arrives does not count);
+ *   • it has rested `settleMs` since its last sail;
+ *   • it lies orthogonally next to this battle's wall;
+ *   • its own band is not the one flooding now.
+ * Several ships of one seat count once (the caller counts seats).
+ *
+ * @returns {Object<string, Array<{x:number, z:number}>>} seatId → braced wall cells
+ */
+function shoringSeats(world, battle, now = Date.now(), { floodingBand = null, isAlive = null } = {}) {
+	const out = {};
+	if (!isVikingBattle(battle) || !isTide(battle) || !battle.centre) return out;
+	const plan = planOf(battle);
+	const settleMs = Number(plan && plan.settleMs) || 0;
+	const cells = (world && world.board && world.board.cells) || {};
+	const living = new Set((battle.seats || [])
+		.filter(seat => (typeof isAlive === 'function' ? isAlive(seat) : true))
+		.map(seat => String(seat.seatId)));
+	for (const { x, z, ship } of shipsInBattle(world, battle)) {
+		const owner = String(ship.player);
+		if (!living.has(owner)) continue;
+		const readyAt = Number(ship.readyAt) || 0;
+		if (!(readyAt > 0) || now < readyAt + settleMs) continue;
+		if (floodingBand !== null && radialBand(battle.centre, x, z) === floodingBand) continue;
+		const walls = [[1, 0], [-1, 0], [0, 1], [0, -1]]
+			.map(([dx, dz]) => ({ x: x + dx, z: z + dz }))
+			.filter(c => isWallCell(cells[keyOf(c.x, c.z)], battle));
+		if (walls.length === 0) continue;
+		(out[owner] = out[owner] || []).push(...walls);
+	}
+	return out;
 }
 
 /**
@@ -455,7 +508,7 @@ function captureTrappedShips(world, battle, fleet, removePiece) {
 	const taken = new Set();
 	const cells = world.board.cells;
 	for (const entry of shipsInBattle(world, battle)) {
-		if (!isTrapped(world, entry.x, entry.z)) continue;
+		if (!isTrapped(world, entry.x, entry.z, battle)) continue;
 		const key = keyOf(entry.x, entry.z);
 		const passenger = pieceAt(world, entry.x, entry.z);
 		const rest = (cells[key] || []).filter(item => !(rules.isShipItem(item)
@@ -560,6 +613,8 @@ module.exports = {
 	findShip,
 	emitToBattle,
 	isTrapped,
+	isWallCell,
+	shoringSeats,
 	mooringBehind,
 	spawnShip,
 	spawnFleet,

@@ -63,6 +63,8 @@ import {
 } from './pieceHighlightManager.js';
 import * as animationsModule from './animations.js';
 import { clearChessSelection } from './chessInteraction.js';
+import { cancelSkipChessTimer, cancelSkipDropTimer } from './skipChessButton.js';
+import { dropPieceInHand } from './battle/pieceInHand.js';
 import { isTouchPrimary } from './utils/inputMode.js';
 import { vikingActive } from './edition.js';
 
@@ -771,6 +773,22 @@ export function startBattleSession() {
 }
 
 /**
+ * The local identity is switching (battle seat <-> world, or a rematch's
+ * new seat): drop the piece in hand, which belongs to the old identity
+ * and hovers over its board. The new identity's piece spawns with the
+ * next game update (or the game loop's watchdog) once its king is known.
+ */
+export function dropPieceForIdentitySwitch() {
+	return dropPieceInHand(gameState, {
+		cleanupCurrentTetromino: tetrominoModule.cleanupCurrentTetromino,
+		cleanupGhostPiece: tetrominoModule.cleanupGhostPiece,
+		clearChessSelection: () => clearChessSelection(),
+		cancelSkipChessTimer: () => cancelSkipChessTimer(),
+		cancelSkipDropTimer: () => cancelSkipDropTimer(),
+	});
+}
+
+/**
  * Return a battle-only player to the arrival experience: overview
  * camera + welcome modal (PLAY / BATTLE choices). No-op once the
  * player has actually entered the shared world.
@@ -914,6 +932,7 @@ export function exposeHighlightFunctionsGlobally() {
 	window.gameCore.isWorldEntered = isWorldEntered;
 	window.gameCore.startBattleSession = startBattleSession;
 	window.gameCore.showWelcomeOverview = showWelcomeOverview;
+	window.gameCore.dropPieceForIdentitySwitch = dropPieceForIdentitySwitch;
 	window.gameState = gameState;
 
 	const resetBtn = document.getElementById('reset-camera-btn');

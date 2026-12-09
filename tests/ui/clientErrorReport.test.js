@@ -7,7 +7,8 @@
  */
 
 import {
-	buildReport, reportClientError, resetClientErrorReports, installClientErrorReport, MAX_REPORTS, CLIENT_ERROR_URL,
+	buildReport, reportClientError, resetClientErrorReports, installClientErrorReport, isExtensionNoise,
+	MAX_REPORTS, CLIENT_ERROR_URL,
 } from '../../public/js/clientErrorReport.js';
 
 function fakeEnv(extra = {}) {
@@ -58,6 +59,21 @@ test('skips Script error., extensions, resource load failures and empties', () =
 	env.listeners.error({ target: { tagName: 'IMG' } });
 	env.listeners.unhandledrejection({ reason: undefined });
 	expect(env.beacons).toHaveLength(0);
+});
+
+test('skips browser-extension messaging failures that carry no extension URL', () => {
+	const env = fakeEnv();
+	installClientErrorReport(env);
+	env.listeners.unhandledrejection({ reason: new Error('Failed to send message to background script after 3 attempts: Could not establish connection. Receiving end does not exist.') });
+	env.listeners.unhandledrejection({ reason: 'Could not establish connection. Receiving end does not exist.' });
+	env.listeners.error({ message: 'Uncaught Error: Extension context invalidated.', filename: '', lineno: 0, colno: 0 });
+	env.listeners.unhandledrejection({ reason: { message: 'The message port closed before a response was received.' } });
+	expect(env.beacons).toHaveLength(0);
+	expect(isExtensionNoise('Receiving end does not exist')).toBe(true);
+	expect(isExtensionNoise('Cannot read properties of undefined')).toBe(false);
+	// …and our own errors are still reported.
+	env.listeners.unhandledrejection({ reason: new Error('Could not connect to the game server') });
+	expect(env.beacons).toHaveLength(1);
 });
 
 test(`at most ${MAX_REPORTS} a page load`, () => {

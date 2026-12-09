@@ -30,6 +30,8 @@ module.exports = [
 			'build/**',
 			'public/**',
 			'app/www/**',
+			'android/**',
+			'.claude/**',
 			'tests/security/**',
 			'tests/ui/**',
 			'tests/core/**',

@@ -72,3 +72,65 @@ test('the tetrominoFailed event is left to the reply while our own drop awaits i
 	handlers.tetrominoFailed(refusal);            // an unprompted refusal is still shown
 	expect(failures).toHaveLength(1);
 });
+
+// A refusal the server answered without a `reason` field (2026-12-09
+// review): `in_check` / `king_in_check` used to fall back to the label
+// 'network_error', which now reads "Connection lost — reconnecting…" —
+// a false notice while still connected. Only a reply that never came
+// (`transport`) is a lost connection.
+describe('an answer without a reason is a refusal, not a lost connection', () => {
+	const inCheck = { success: false, error: 'in_check' };
+
+	test('sendMessage: the bare code is the reason; no transport flag', async () => {
+		const nm = new NMC();
+		connected(nm, inCheck);
+		const err = await nm.sendMessage('tetromino_placed', {}).catch(e => e);
+		expect(err).toMatchObject({ reason: 'in_check', details: inCheck });
+		expect(err.transport).toBeFalsy();
+	});
+
+	test('a chess move on a king already in check keeps its reason', async () => {
+		const nm = new NMC();
+		connected(nm, { success: false, error: 'king_in_check', message: 'That king is already in check' });
+		const err = await nm.submitChessMove({ pieceId: 'q1', toX: 1, toZ: 2 }).catch(e => e);
+		expect(err.reason).toBe('king_in_check');
+		expect(err.transport).toBeFalsy();
+	});
+
+	test('free text with no reason is a server error, not a network error', async () => {
+		const nm = new NMC();
+		connected(nm, { success: false, error: 'Server error processing move' });
+		const err = await nm.sendMessage('chess_move', {}).catch(e => e);
+		expect(err.reason).toBe('server_error');
+		expect(err.transport).toBeFalsy();
+	});
+
+	test('the drop code shows it as a refusal, not "Connection lost"', async () => {
+		const inst = require('../../public/js/utils/networkManager.js').default;
+		connected(inst, inCheck);
+		const { sendTetrominoPlacementToServer } = require('../../public/js/tetromino/network.js');
+		const { CONNECTION_LOST_TEXT } = require('../../public/js/utils/reconnectRecovery.js');
+		const gs = { board: { cells: {} }, chessPieces: [], players: {}, localPlayerId: 'p1' };
+		const resp = await sendTetrominoPlacementToServer({ type: 'I', shape: [[1, 1, 1, 1]], position: { x: 0, z: 0 } }, gs);
+		expect(resp).toMatchObject({ success: false, reason: 'in_check' });
+		expect(resp.transport).toBeFalsy();
+		expect(resp.message).not.toBe(CONNECTION_LOST_TEXT);
+	});
+
+	test('a drop whose reply never came is the lost connection', async () => {
+		const inst = require('../../public/js/utils/networkManager.js').default;
+		inst.state.socket = { connected: true, emit: () => {} };   // never answers
+		inst.state.connectionStatus = 'connected';
+		inst.state.gameId = 'global_game';
+		inst.scheduleReconnect = () => {};
+		const { sendTetrominoPlacementToServer } = require('../../public/js/tetromino/network.js');
+		const { CONNECTION_LOST_TEXT } = require('../../public/js/utils/reconnectRecovery.js');
+		const gs = { board: { cells: {} }, chessPieces: [], players: {}, localPlayerId: 'p1' };
+		const pending = sendTetrominoPlacementToServer({ type: 'I', shape: [[1, 1, 1, 1]], position: { x: 0, z: 0 } }, gs);
+		await Promise.resolve(); await Promise.resolve();
+		inst.handleSocketDisconnect('transport close');
+		const resp = await pending;
+		expect(resp).toMatchObject({ success: false, reason: 'network_error', transport: true, message: CONNECTION_LOST_TEXT });
+		delete inst.scheduleReconnect;
+	});
+});

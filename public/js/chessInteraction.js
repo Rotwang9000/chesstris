@@ -41,6 +41,7 @@ import { passengerPose } from './viking/shipRenderer.js';
 import { displayNameOf } from './playerNames.js';
 import { placeLabel } from './placeNames.js';
 import { addDeckMarkers } from './deckMarkers.js';
+import { CONNECTION_LOST_TEXT } from './utils/reconnectRecovery.js';
 
 /**
  * In-flight chess move tracker.
@@ -1110,6 +1111,12 @@ function handleChessMoveRejection({
 	animateChessPieceMove(piece, attemptedX, attemptedZ, originalX, originalZ, () => {
 		clearInFlightMove(gameState);
 	});
+	// The server is freezing for a restart (server/world/freeze.js): the
+	// ice banner says so, and the move can be made again after the thaw.
+	if (reason === 'frozen' || responseData?.error === 'frozen') {
+		keepChessMode();
+		return;
+	}
 	// Translate stable reason codes into friendly toasts so the user
 	// has some idea WHY a move was refused beyond the catch-all
 	// "Invalid chess move". The same reasons are also recorded in the
@@ -1137,7 +1144,14 @@ function handleChessMoveRejection({
 	// A fair chance to answer (server/world/captureShield.js): the
 	// server's own words carry the seconds left.
 	const shielded = (reason === 'sheltered' || reason === 'reply_turn') && responseData?.error;
-	const friendly = shielded ? responseData.error : (reason && reasonToText[reason]);
+	// The connection went with the move in flight (no reply came), or
+	// was already down: said in the reconnect notice's words, so the two
+	// show as one. A refusal the server did send is never this.
+	const offline = responseData?.transport === true
+		|| (!reason && /not connected/i.test(String(responseData?.error || '')));
+	const friendly = shielded ? responseData.error
+		: offline ? CONNECTION_LOST_TEXT
+			: (reason && reasonToText[reason]);
 	const errorMessage = friendly
 		|| (responseData?.error ? `Move failed: ${responseData.error}` : 'Move failed. Please try again.');
 	showTemporaryMessage(errorMessage, 'error');
@@ -1223,6 +1237,7 @@ function sendChessMoveToServer(piece, toX, toZ, callback) {
 			callback(false, {
 				error: error?.message || String(error),
 				reason: error?.reason,
+				transport: error?.transport === true,
 				retryAfterMs
 			});
 		});

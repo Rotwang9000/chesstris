@@ -158,6 +158,18 @@ export function reconnect(maxAttempts = 5) {
 	return networkManagerInstance.ensureConnected(null, maxAttempts);
 }
 
+/** Ask the server for one full state snapshot (after a reconnect). */
+export function requestFullState() {
+	return networkManagerInstance.requestFullState();
+}
+
+/** Reconnect every second while the server restarts (js/ice/iceFreeze.js). */
+export function setUrgentReconnect(on) {
+	if (typeof networkManagerInstance.setUrgentReconnect === 'function') {
+		networkManagerInstance.setUrgentReconnect(on);
+	}
+}
+
 export function getSocket() {
 	return networkManagerInstance.getSocket();
 }

@@ -104,6 +104,9 @@ function safeStatus(deps) {
 function maybeAutoPause(deps) {
 	if (!isAutoPauseEnabled()) return;
 	if (pauseInFlight) return;
+	// Frozen for a server restart (js/ice/): nobody can play, so nobody
+	// is idle; the realm's own pause is the freeze.
+	if (typeof window !== 'undefined' && window.gameState && window.gameState.frozen) return;
 	if (Date.now() - lastActivityAt < IDLE_PAUSE_DELAY_MS) return;
 
 	const status = safeStatus(deps);

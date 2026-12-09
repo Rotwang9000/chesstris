@@ -4,6 +4,8 @@
  * match what the server will decide.
  */
 
+import * as seaPlan from './seaPlanClient.js';
+
 /** Play radius of a 2-seat arena (3-4 seat arenas are larger; the
  * server sends the actual radius on the battle object). */
 export const BATTLE_PLAY_RADIUS = 14;
@@ -66,16 +68,91 @@ export function isRingItemUsable(gameState, item) {
 /**
  * Arena-bounds prediction for a placement cell. True when the local
  * player is not in a battle, or the cell is inside their arena's play
- * area and the sea hasn't taken it.
+ * area (in Tide: inside the sea wall) and the sea hasn't taken it.
  */
 export function isCellInsideOwnArena(gameState, x, z) {
 	const battle = getActiveBattle(gameState);
 	if (!battle || !battle.centre) return true;
-	if (radialBand(battle.centre, x, z) > battlePlayRadius(battle)) return false;
-	return seaSinkAt(battle, x, z) > serverNow(battle);
+	const now = serverNow(battle);
+	if (radialBand(battle.centre, x, z) > playRadiusAt(battle, now)) return false;
+	return seaSinkAt(battle, x, z) > now;
 }
 
-// ── The rising sea (Quick battles) — mirrors server/battle/sea.js ──────────
+// ── The battle sea — mirrors server/battle/sea.js ──────────────────────────
+//
+// v2 seas (`sea.v === 2`) carry their frozen plan: Quick ('fronts', one
+// front per seat position) and Tide (band by band, with the server's
+// decided holds). The maths is the generated mirror of the server's
+// (seaPlanClient.js). Older battles send `cellMs` instead and keep the
+// single spiral (v1, below).
+
+/** The plan of a v2 sea as the client sees it (downtime already in `startsAt`), or null. */
+export function clientSeaPlan(sea) {
+	if (!sea || sea.v !== 2) return null;
+	if (!Number.isFinite(sea.startsAt) || !(Number(sea.stepMs) > 0) || !(Number(sea.outerBand) > 0)) return null;
+	if (sea.kind === seaPlan.KINDS.FRONTS) {
+		if (sea.fronts !== 2 && sea.fronts !== 4) return null;
+	} else if (sea.kind !== seaPlan.KINDS.TIDE) {
+		return null;
+	}
+	return {
+		kind: sea.kind,
+		outerBand: sea.outerBand,
+		fronts: sea.fronts,
+		stepMs: sea.stepMs,
+		startsAt: sea.startsAt,
+		offsetMs: 0,
+		wallMinBand: Number.isFinite(sea.wallMinBand) ? sea.wallMinBand : seaPlan.TIDE.WALL_MIN_BAND,
+	};
+}
+
+/** The server-decided Tide holds (undecided floods count as 0). */
+export function seaHolds(sea) {
+	return Array.isArray(sea?.holds) ? sea.holds : [];
+}
+
+/** 'spiral' (v1), 'fronts', 'tide', or null (no sea, or a shape we don't know). */
+export function seaKindOf(sea) {
+	const plan = clientSeaPlan(sea);
+	if (plan) return plan.kind;
+	return sea && sea.cellMs > 0 && Number.isFinite(sea.startsAt) ? 'spiral' : null;
+}
+
+/** Placement radius at server time `now`: inside the Tide's sea wall, else the arena. */
+export function playRadiusAt(battle, now) {
+	const full = battlePlayRadius(battle);
+	const plan = clientSeaPlan(battle?.sea);
+	if (!plan || plan.kind !== seaPlan.KINDS.TIDE) return full;
+	return seaPlan.tidePlayRadiusAt(plan, seaHolds(battle.sea), now, full);
+}
+
+/** Tide: the next flood after server time `now` ({k, band, t}), or null. */
+export function tideNextFlood(battle, now) {
+	const plan = clientSeaPlan(battle?.sea);
+	if (!plan || plan.kind !== seaPlan.KINDS.TIDE) return null;
+	return seaPlan.nextFlood(plan, seaHolds(battle.sea), now);
+}
+
+/** Tide: how many floods have come by server time `now`. */
+export function tideFloodsDone(battle, now) {
+	const plan = clientSeaPlan(battle?.sea);
+	if (!plan || plan.kind !== seaPlan.KINDS.TIDE) return 0;
+	return seaPlan.floodsDone(plan, seaHolds(battle.sea), now);
+}
+
+/** Tide: the band flood k turns into sea wall, or null. */
+export function tideWallBandFor(battle, k) {
+	const plan = clientSeaPlan(battle?.sea);
+	if (!plan || plan.kind !== seaPlan.KINDS.TIDE) return null;
+	return seaPlan.wallBandFor(plan, k);
+}
+
+/** Every offset of band `band` for an arena out to `outer`. */
+export function bandOffsets(outer, band) {
+	return seaPlan.bandCells(outer)[band] || [];
+}
+
+export { seaPlan };
 
 function radialBand(centre, x, z) {
 	const dx = x - centre.x;
@@ -260,19 +337,71 @@ export function seaSpiral(outer) {
 /** When (server epoch ms) the cell at (x, z) sinks; Infinity without a sea. */
 export function seaSinkAt(battle, x, z) {
 	const sea = battle?.sea;
-	if (!sea || !battle.centre || !sea.cellMs) return Infinity;
+	if (!sea || !battle.centre) return Infinity;
+	const plan = clientSeaPlan(sea);
+	if (plan) return seaPlan.planSinkAt(plan, seaHolds(sea), x - battle.centre.x, z - battle.centre.z);
+	if (!sea.cellMs) return Infinity;
 	const i = seaSpiral(sea.outerBand).index.get(`${x - battle.centre.x},${z - battle.centre.z}`);
 	return sea.startsAt + (i === undefined ? 0 : i * sea.cellMs);
 }
 
 /**
- * Where the sea block is at server time `now`: the spiral cell it's on
- * (`index`, `x`, `z`), the next one, and how far it has glided between
- * them (0..1). Null before it sets off or after it has finished.
+ * Where each sea block is at server time `now`: v1 has one, Quick one
+ * per front, Tide none (a whole band floods at once). Each block: the
+ * cell it's on (`index` = spiral cell or fronts step, `x`, `z`), the
+ * next one, and how far it has glided between them (0..1). Empty before
+ * the sea sets off or after it has finished.
+ */
+export function seaBlocksAt(battle, now) {
+	const sea = battle?.sea;
+	if (!sea || !battle.centre) return [];
+	const plan = clientSeaPlan(sea);
+	if (!plan) {
+		const one = seaBlockAt(battle, now);
+		return one ? [one] : [];
+	}
+	if (plan.kind !== seaPlan.KINDS.FRONTS) return [];
+	const { slots } = seaPlan.frontSlots(plan.outerBand, plan.fronts);
+	const progress = (now - plan.startsAt) / plan.stepMs;
+	if (progress < 0 || progress >= slots.length) return [];
+	const index = Math.floor(progress);
+	const here = slots[index];
+	const next = slots[Math.min(index + 1, slots.length - 1)];
+	// A front's last cell on a band sits beside the NEXT front's first
+	// cell one band in (its own starts a 1/K turn back), so at each band
+	// change every block hands over to the next front, as v1's single
+	// spiral ran on round: block m follows front (m + bands done) mod K,
+	// and never glides across the arena.
+	const K = here.length;
+	const turnsDone = K > 1 ? (plan.outerBand - here[0].band) % K : 0;
+	const bandChange = next[0].band !== here[0].band;
+	return here.map((_, block) => {
+		const front = (block + turnsDone) % K;
+		const cell = here[front];
+		const to = next.length === K ? next[(front + (bandChange ? 1 : 0)) % K] : next[0];
+		return {
+			index,
+			front,
+			glide: progress - index,
+			band: cell.band,
+			turn: seaPlan.turnOf(here[0].dx, here[0].dz),
+			x: battle.centre.x + cell.dx,
+			z: battle.centre.z + cell.dz,
+			nextX: battle.centre.x + to.dx,
+			nextZ: battle.centre.z + to.dz,
+		};
+	});
+}
+
+/**
+ * The v1 sea block (a single spiral): where it is at server time `now`,
+ * or null. v2 seas: the first of `seaBlocksAt`.
  */
 export function seaBlockAt(battle, now) {
 	const sea = battle?.sea;
-	if (!sea || !battle.centre || !sea.cellMs) return null;
+	if (!sea || !battle.centre) return null;
+	if (clientSeaPlan(sea)) return seaBlocksAt(battle, now)[0] || null;
+	if (!sea.cellMs) return null;
 	const { cells } = seaSpiral(sea.outerBand);
 	const progress = (now - sea.startsAt) / sea.cellMs;
 	if (progress < 0 || progress >= cells.length) return null;
@@ -298,7 +427,13 @@ export function seaBlockAt(battle, now) {
 export function cellsSinkingBetween(battle, from, until) {
 	const sea = battle?.sea;
 	const out = [];
-	if (!sea || !battle.centre || !sea.cellMs || !(until > from)) return out;
+	if (!sea || !battle.centre || !(until > from)) return out;
+	const plan = clientSeaPlan(sea);
+	if (plan) {
+		return seaPlan.planBetween(plan, seaHolds(sea), from, until)
+			.map(c => ({ x: battle.centre.x + c.dx, z: battle.centre.z + c.dz, t: c.t }));
+	}
+	if (!sea.cellMs) return out;
 	const { cells } = seaSpiral(sea.outerBand);
 	const first = Math.max(0, Math.floor((from - sea.startsAt) / sea.cellMs) + 1);
 	const last = Math.min(cells.length - 1, Math.floor((until - sea.startsAt) / sea.cellMs));
