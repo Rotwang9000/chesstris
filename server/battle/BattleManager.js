@@ -19,12 +19,21 @@
  *     status,             // 'lobby' | 'active' | 'finished'
  *     slot, centre,       // arena grid slot + centre cell
  *     seatCount,          // requested seats (2-4)
- *     mode,               // 'quick' (the sea rises) | 'classic'
+ *     mode,               // 'quick' (the sea fronts sweep in, ~6-8 min)
+ *                         //   | 'tide' (the tide rises band by band,
+ *                         //   ~20 min, at most 25) | 'classic' (no sea:
+ *                         //   saved battles only, no longer offered)
+ *     seaPlan,            // quick/tide: the sea's frozen plan (seaPlan.js);
+ *                         //   a quick battle without one runs the v1 spiral
+ *     seaRev,             // bumped when the plan's times move (holds, pauses)
+ *     tide,               // tide: holds, floods applied, shoring (tide.js)
  *     edition,            // 'standard' | 'viking' (longships; see shipRules.js)
  *     fleet,              // viking only: ship bookkeeping (see ships.js)
  *     isPublic,           // a Quick-match lobby anyone looking can join
  *     autoStartAt,        // quick match: bots fill the seats at this time
- *     seaSunkUntil,       // quick: sink times up to here are applied
+ *     seaSunkUntil,       // sea: sink times up to here are applied (and
+ *                         //   the sea clock's last tick: a restart pauses
+ *                         //   a v2 sea by the downtime, see init())
  *     hostId,             // real player id of the creator
  *     createdAt, startedAt, finishedAt,
  *     winnerSeatId,
@@ -68,7 +77,13 @@ const {
 	cellsSinkingBetween,
 	cellsSunkBy,
 	publicSea,
+	planOf,
+	planForBattle,
+	newTideState,
+	isTide,
+	pauseSea,
 } = require('./sea');
+const tide = require('./tide');
 const pieces = require('../game/pieces');
 const { EDITIONS, normaliseEdition, battleEdition, isVikingBattle } = require('./edition');
 const ships = require('./ships');
@@ -88,8 +103,10 @@ const QUICKMATCH_SEATS = 2;
 // Safety net: the sea takes every cell, but a king's final detonation
 // is animated, so allow it to land before forcing a result.
 const SEA_END_GRACE_MS = 30 * 1000;
+// A restart longer than this pauses a v2 sea by the downtime.
+const SEA_PAUSE_MIN_GAP_MS = 2000;
 
-const RING_COLOR = '#8a8a99';
+const RING_COLOR = tide.WALL_COLOR;
 // High-contrast fixed seat colours (N, S, W, E).
 const SEAT_COLORS = ['#e6e6e6', '#454545', '#4488dd', '#dd8844'];
 const BOT_DIFFICULTY = COMPUTER_DIFFICULTY.MEDIUM;
@@ -563,6 +580,13 @@ function createBattleManager({ gameManager, aiRunner, broadcaster, persistence, 
 		buildArena(battle);
 		battle.status = 'active';
 		battle.startedAt = Date.now();
+		// The sea's plan is frozen now (time scale included): a restart or
+		// a changed env never moves the sea of a running battle.
+		if (battle.mode === BATTLE_MODES.QUICK || battle.mode === BATTLE_MODES.TIDE) {
+			battle.seaPlan = planForBattle(battle);
+			battle.seaRev = 0;
+			if (battle.mode === BATTLE_MODES.TIDE) battle.tide = newTideState();
+		}
 		// Sinking covers (since, now], so start just before the first cell.
 		if (hasSea(battle)) battle.seaSunkUntil = seaStartMs(battle) - 1;
 
@@ -793,8 +817,17 @@ function createBattleManager({ gameManager, aiRunner, broadcaster, persistence, 
 				continue;
 			}
 			if (!battle || battle.status !== 'active' || !hasSea(battle)) continue;
+			if (isTide(battle)) {
+				if (tideTick(battle, now)) changed = true;
+				continue;
+			}
 			const since = Number.isFinite(battle.seaSunkUntil) ? battle.seaSunkUntil : seaStartMs(battle) - 1;
-			if (now <= since) continue;
+			if (now <= since) {
+				// v2: the clock mark stays fresh through the calm too, so a
+				// restart then pauses the sea by the downtime.
+				if (planOf(battle) && now < seaStartMs(battle)) battle.seaSunkUntil = now;
+				continue;
+			}
 			for (const { x, z, t } of cellsSinkingBetween(battle, since, now)) {
 				if (sinkCell(battle, x, z, t)) changed = true;
 			}
@@ -814,6 +847,49 @@ function createBattleManager({ gameManager, aiRunner, broadcaster, persistence, 
 			World.markDirty();
 			persistence.markDirty();
 			broadcaster.broadcastGameUpdate();
+		}
+		return changed;
+	}
+
+	/**
+	 * Tide: apply the floods that are due (each deciding its hold first:
+	 * rowers shoring the wall), raise the wall, and put drowned ground
+	 * that came back straight under again.
+	 */
+	function tideTick(battle, now) {
+		const world = World.getWorld();
+		const result = tide.applyDueFloods(world, battle, now, {
+			sinkCell: (x, z, t) => sinkCell(battle, x, z, t),
+			shoringSeats: band => ships.shoringSeats(world, battle, now, { floodingBand: band, isAlive: seatIsAlive }),
+		});
+		let changed = result.changed;
+		const state = battle.tide;
+		for (const { k, hold, seats } of result.shored) {
+			console.log(`[Battle] ${battle.code} rowers shored the wall (+${Math.round(hold / 1000)}s, flood ${k}, seats ${seats.join(', ')})`);
+			for (const seatId of seats) {
+				const seat = battle.seats.find(st => String(st.seatId) === String(seatId));
+				if (!seat || seat.isAi || !seat.controlledBy || state.revealed[seatId]) continue;
+				state.revealed[seatId] = true;
+				Sessions.emitToPlayerSockets(seat.controlledBy, 'server_toast', {
+					message: '⚓ Your rowers shore up the sea wall… the tide slows.',
+					tone: 'info',
+				});
+			}
+		}
+		// Ground that reappeared on flooded bands (line-clear gravity can
+		// drop a block there) goes straight back under.
+		const cells = world.board?.cells || {};
+		for (const { x, z, t } of tide.floodedCells(battle)) {
+			const cell = cells[`${x},${z}`];
+			if (!cell || (Array.isArray(cell) && (cell.length === 0 || shipRules.cellHasShip(cell)))) continue;
+			if (sinkCell(battle, x, z, t)) changed = true;
+		}
+		battle.seaSunkUntil = now;
+		if (result.seaChanged) {
+			battle.seaRev = (Number(battle.seaRev) || 0) + 1;
+			emitToSeatHumans(battle, 'battle_sea', { battleId: battle.id, sea: publicSea(battle, now) });
+			World.markDirty();
+			persistence.markDirty();
 		}
 		return changed;
 	}
@@ -947,6 +1023,8 @@ function createBattleManager({ gameManager, aiRunner, broadcaster, persistence, 
 				moves: Number(record?.moveCount) || 0,
 				captures: Number(record?.captureCount) || 0,
 				piecesLeft: piecesLeft[seat.seatId] || 0,
+				// Tide: how long this seat's rowers held the sea back.
+				shoredMs: Number(battle.tide?.shoredMs?.[seat.seatId]) || 0,
 			};
 		});
 		rows.sort((a, b) => {
@@ -956,7 +1034,20 @@ function createBattleManager({ gameManager, aiRunner, broadcaster, persistence, 
 			if (a.alive) return b.piecesLeft - a.piecesLeft;
 			return (b.outAt || 0) - (a.outAt || 0);
 		});
-		rows.forEach((row, i) => { row.place = i + 1; });
+		// Kings that went under at the same scheduled moment share a place
+		// ("=1st"); kings out at different times are ranked by time.
+		rows.forEach((row, i) => {
+			const prev = rows[i - 1];
+			const sameMoment = prev && !row.alive && !prev.alive && row.outAt && prev.outAt === row.outAt
+				&& row.seatId !== battle.winnerSeatId && prev.seatId !== battle.winnerSeatId;
+			if (sameMoment) {
+				row.place = prev.place;
+				row.tied = true;
+				prev.tied = true;
+			} else {
+				row.place = i + 1;
+			}
+		});
 		const startedAt = battle.startedAt || battle.createdAt;
 		return {
 			durationMs: Math.max(0, (battle.finishedAt || now) - startedAt),
@@ -978,6 +1069,15 @@ function createBattleManager({ gameManager, aiRunner, broadcaster, persistence, 
 		return !next || last.outAt > next.outAt ? last.seatId : null;
 	}
 
+	/** Did the last kings all go under at the same scheduled moment? */
+	function drownedTogether(battle, alive) {
+		if (alive.length > 0) return false;
+		const byLastOut = battle.seats.filter(seat => seat.outAt).sort((a, b) => b.outAt - a.outAt);
+		if (byLastOut.length < 2) return false;
+		const last = byLastOut.filter(seat => seat.outAt === byLastOut[0].outAt);
+		return last.length > 1 && last.every(seat => seat.drowned);
+	}
+
 	function finishBattle(battle, { reason }) {
 		const now = Date.now();
 		stampKnockouts(battle, now);
@@ -985,8 +1085,11 @@ function createBattleManager({ gameManager, aiRunner, broadcaster, persistence, 
 		battle.status = 'finished';
 		battle.finishedAt = now;
 		battle.winnerSeatId = alive.length === 1 ? alive[0].seatId : lastKingAboveWater(battle, alive);
+		const tiebreak = !battle.winnerSeatId && drownedTogether(battle, alive) ? 'drowned_together' : null;
 
-		const payload = { battle: publicState(battle), reason, results: { ...battleResults(battle, now), reason } };
+		const results = { ...battleResults(battle, now), reason };
+		if (tiebreak) results.tiebreak = tiebreak;
+		const payload = { battle: publicState(battle), reason, results };
 		emitToSeatHumans(battle, 'battle_finished', payload);
 		// A player whose army a bot took over still sees this battle as
 		// theirs: they get its end too (if they are back online by now).
@@ -1198,11 +1301,24 @@ function createBattleManager({ gameManager, aiRunner, broadcaster, persistence, 
 
 	/**
 	 * Boot-time restore: re-arm AI tickers and socket aliases for
-	 * battles restored from the world snapshot.
+	 * battles restored from the world snapshot, and pause each v2 sea by
+	 * the downtime (`pauseSea`): without it the sea would catch up all at
+	 * once after a restart. v1 spiral battles keep their old behaviour.
 	 */
-	function init() {
+	function init({ now = Date.now() } = {}) {
 		for (const battle of Object.values(battles())) {
 			if (!battle || battle.status !== 'active') continue;
+			if (hasSea(battle) && planOf(battle) && Number.isFinite(battle.seaSunkUntil)) {
+				const gap = now - battle.seaSunkUntil;
+				if (gap > SEA_PAUSE_MIN_GAP_MS) {
+					const paused = pauseSea(battle, gap);
+					if (paused > 0) {
+						World.markDirty();
+						persistence.markDirty();
+						console.log(`[Battle] ${battle.code}: the sea waited out ${Math.round(paused / 1000)}s of downtime`);
+					}
+				}
+			}
 			for (const seat of battle.seats) {
 				const record = World.getPlayer(seat.seatId);
 				if (!record) continue;
