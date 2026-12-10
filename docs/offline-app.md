@@ -57,7 +57,7 @@ The client code is unchanged apart from choosing the local socket. When
 offline, the UI does the following:
 
 - The welcome screen offers Battle only.
-- The battle menu picks opponents (1–3 bots), difficulty and Quick or Classic,
+- The battle menu picks opponents (1–3 bots), difficulty and Quick (10 pieces) or Tide (16),
   then starts the game straight away.
 - Ads, accounts, world codes and invite links are hidden (`<html data-offline>`).
 
