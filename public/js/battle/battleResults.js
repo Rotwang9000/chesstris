@@ -145,7 +145,11 @@ export function describeOutcome({ battle, results, mySeatId, mode = 'finished' }
 	const winner = winnerRow;
 	const sudden = suddenDeathOutcomeLine(results, winner?.name, false);
 	if (sudden) {
-		return { outcome: 'defeat', title: 'Defeated', subtitle: `${sudden} ${placed}`.trim() };
+		// Lost sudden death on the count (material, captures, moves) with
+		// your king still up: "Defeated" read harshly for a king nobody
+		// touched (playtest 2026-12-10). A first capture is a real defeat.
+		const counted = results?.tiebreak !== 'first_capture' && mine?.alive;
+		return { outcome: 'defeat', title: counted ? 'Outscored' : 'Defeated', subtitle: `${sudden} ${placed}`.trim() };
 	}
 	const how = drowned ? 'The sea took your king.' : '';
 	return {

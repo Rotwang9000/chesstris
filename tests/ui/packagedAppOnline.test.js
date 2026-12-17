@@ -7,7 +7,7 @@
  * PWA keep asking their own origin.
  */
 
-import { canReachServer, onlineUrl, isPackagedApp, LIVE_SITE } from '../../public/js/offline/appShell.js';
+import { canReachServer, onlineUrl, privacyUrl, isPackagedApp, LIVE_SITE } from '../../public/js/offline/appShell.js';
 
 const realFetch = global.fetch;
 
@@ -25,6 +25,10 @@ describe('packaged app', () => {
 
 	test('online play goes to the live site', () => {
 		expect(onlineUrl()).toBe(`${LIVE_SITE}/?play=battle`);
+	});
+
+	test('the privacy link goes to the live page (the app has no copy)', () => {
+		expect(privacyUrl()).toBe(`${LIVE_SITE}/privacy`);
 	});
 
 	test('the health check asks the live site, and an opaque answer counts as reachable', async () => {
@@ -49,5 +53,6 @@ describe('website / installed PWA', () => {
 	test('online play stays on this site', () => {
 		expect(isPackagedApp()).toBe(false);
 		expect(onlineUrl()).toBe('/?play=battle');
+		expect(privacyUrl()).toBe('/privacy');
 	});
 });

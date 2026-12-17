@@ -40,14 +40,14 @@ beforeEach(() => {
 	document.body.innerHTML = '';
 });
 
-test('narrow screens (landscape phones too): the short line, clock still on it', () => {
+test('narrow screens (landscape phones too): the short line keeps the rule and the clock', () => {
 	const { battle, at } = battleInSuddenDeath();
 	const sea = serverSea.publicSea(battle, at);
-	expect(suddenDeathHudText(sea, at + 18000, { compact: true })).toBe('⚔ Sudden death · 0:42');
+	expect(suddenDeathHudText(sea, at + 18000, { compact: true })).toBe('⚔ First capture wins · 0:42');
 	const was = [window.innerWidth, window.innerHeight];
 	try {
 		window.innerWidth = 740; window.innerHeight = 360;
-		expect(seaHudText(sea, at + 18000)).toBe('⚔ Sudden death · 0:42');
+		expect(seaHudText(sea, at + 18000)).toBe('⚔ First capture wins · 0:42');
 	} finally {
 		[window.innerWidth, window.innerHeight] = was;
 	}
@@ -167,7 +167,13 @@ test('the flash is a big centred alert that goes by itself', () => {
 	const el = flashSuddenDeath();
 	expect(el.getAttribute('role')).toBe('alert');
 	expect(el.textContent).toMatch(/^⚔ Sudden death — first capture wins/);
+	// Over a painting card (11000) and the activity log (11500), under the
+	// check banner (11900): a "Longship lost" painting once hid it.
+	expect(Number(el.style.zIndex)).toBeGreaterThan(11500);
+	expect(Number(el.style.zIndex)).toBeLessThan(11900);
 	jest.advanceTimersByTime(3000);
+	expect(document.getElementById(el.id)).not.toBeNull();
+	jest.advanceTimersByTime(500);
 	expect(document.getElementById(el.id)).toBeNull();
 	jest.useRealTimers();
 });
@@ -185,8 +191,19 @@ describe('results card', () => {
 			outcome: 'victory', subtitle: 'You took the first piece in sudden death.',
 		});
 		expect(describeOutcome({ battle, results, mySeatId: 'b' })).toMatchObject({
-			outcome: 'defeat', subtitle: 'Ann took the first piece in sudden death. You placed 2nd.',
+			outcome: 'defeat', title: 'Defeated', subtitle: 'Ann took the first piece in sudden death. You placed 2nd.',
 		});
+	});
+
+	test('lost on the count with your king still up: "Outscored", not "Defeated"', () => {
+		for (const tiebreak of ['material', 'captures', 'moves']) {
+			const results = { reason: 'sudden_death', tiebreak, standings };
+			expect(describeOutcome({ battle, results, mySeatId: 'b' })).toMatchObject({ outcome: 'defeat', title: 'Outscored' });
+		}
+		// (a king the sea or a rival had already taken is still defeated)
+		const gone = standings.map(r => (r.seatId === 'b' ? { ...r, alive: false } : r));
+		expect(describeOutcome({ battle, results: { reason: 'sudden_death', tiebreak: 'material', standings: gone }, mySeatId: 'b' }).title)
+			.toBe('Defeated');
 	});
 
 	test('material', () => {

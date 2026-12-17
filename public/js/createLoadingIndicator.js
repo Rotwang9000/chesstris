@@ -7,7 +7,7 @@ import { isLoggedIn as isKingdomLoggedIn, getLoggedInName as getKingdomName } fr
 import { enterBattleFlow, isBattleFirstEntry } from './battle/battleMode.js';
 import { isOffline } from './offline/offlineMode.js';
 import { isViking, switchToVikingEdition } from './edition.js';
-import { isInstalledApp, isPackagedApp, canReachServer, onlineUrl, offlineUrl } from './offline/appShell.js';
+import { isInstalledApp, isPackagedApp, canReachServer, onlineUrl, offlineUrl, privacyUrl } from './offline/appShell.js';
 import { getSocket } from './utils/networkManager.js';
 
 /**
@@ -681,6 +681,15 @@ export function showTutorialMessage(startGameFunction, options = {}) {
 			</div>
 		`;
 	}
+
+	// The privacy policy, from every welcome (Google Play asks for it in
+	// the app too). On the website a new tab keeps the game; the packaged
+	// app hands the live page to the phone's browser.
+	buttonHTML += `
+		<div class="tx-caption tx-privacy-link">
+			<a href="${privacyUrl()}" id="welcome-privacy-link"${isPackagedApp() ? '' : ' target="_blank" rel="noopener"'}>Privacy</a>
+		</div>
+	`;
 
 	if (ENABLE_WORLD_KEY) {
 		buttonHTML += `

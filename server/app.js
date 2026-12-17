@@ -294,6 +294,10 @@ function createApp({ projectRoot = process.cwd() } = {}) {
 	app.get('/advertise', (_req, res) => {
 		res.sendFile(path.join(projectRoot, 'public', 'advertise.html'));
 	});
+	// The privacy policy (Google Play links here for the Android app).
+	app.get('/privacy', (_req, res) => {
+		res.sendFile(path.join(projectRoot, 'public', 'privacy.html'));
+	});
 	app.get('/admin/advertisers', (req, res) => {
 		// Outside local dev (production AND staging) the admin panel is
 		// gated behind ADMIN_TOKEN.
