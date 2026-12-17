@@ -1,0 +1,239 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+	<meta charset="UTF-8">
+	<meta name="viewport" content="width=device-width, initial-scale=1.0">
+	<title>Privacy — Tetches</title>
+	<meta name="description" content="What the Tetches game and its Android app collect, why, how long it is kept, and how to have it removed.">
+	<link rel="canonical" href="https://tetches.com/privacy">
+	<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+	<style>
+		/* No web fonts here: a privacy page shouldn't call a third party. */
+		:root {
+			--gold: #ffcc00;
+			--bg: #0a0a0f;
+			--card: #14141f;
+			--border: #2a2a3a;
+			--text: #e0e0e0;
+			--muted: #9a9aaa;
+		}
+		* { box-sizing: border-box; }
+		body {
+			margin: 0;
+			font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+			background: var(--bg);
+			color: var(--text);
+			line-height: 1.6;
+		}
+		main {
+			max-width: 760px;
+			margin: 0 auto;
+			padding: 32px 20px 64px;
+		}
+		h1 {
+			font-family: Georgia, 'Times New Roman', serif;
+			color: var(--gold);
+			font-size: 2rem;
+			margin: 0 0 4px;
+		}
+		h2 {
+			font-family: Georgia, 'Times New Roman', serif;
+			color: var(--gold);
+			font-size: 1.25rem;
+			margin: 36px 0 8px;
+			padding-top: 12px;
+			border-top: 1px solid var(--border);
+		}
+		p, ul, table { margin: 0 0 14px; }
+		ul { padding-left: 22px; }
+		li { margin-bottom: 6px; }
+		a { color: var(--gold); }
+		.updated { color: var(--muted); margin-bottom: 24px; }
+		.summary {
+			background: var(--card);
+			border: 1px solid var(--border);
+			border-radius: 10px;
+			padding: 16px 20px;
+		}
+		.summary ul { margin: 0; }
+		table {
+			width: 100%;
+			border-collapse: collapse;
+			font-size: 0.95rem;
+		}
+		th, td {
+			text-align: left;
+			vertical-align: top;
+			padding: 8px 10px;
+			border-bottom: 1px solid var(--border);
+		}
+		th { color: var(--muted); font-weight: 600; }
+		code { font-size: 0.9em; color: #f0e2b0; }
+		.back { display: inline-block; margin-bottom: 20px; }
+	</style>
+</head>
+<body>
+<main>
+	<a class="back" href="/">← Back to the game</a>
+	<h1>Privacy</h1>
+	<p class="updated">Last updated 17 December 2026</p>
+
+	<p>This page covers the Tetches game at <a href="https://tetches.com">tetches.com</a>,
+	the same game when it is played inside a games portal, and the Tetches app for Android.
+	"We" means the people who run Tetches. Questions or requests:
+	<a href="mailto:support@tetches.com">support@tetches.com</a>.</p>
+
+	<div class="summary">
+		<ul>
+			<li>You don't need an account, an email address or any personal details to play.</li>
+			<li>There are no advertising trackers and no third-party analytics.</li>
+			<li>We never sell data.</li>
+			<li>The Android app plays battles against the computer on your phone. It sends no
+			information about you or your games. Its only contact with us is a single
+			connection check.</li>
+		</ul>
+	</div>
+
+	<h2>The Android app</h2>
+	<p>The app runs the whole game on your phone, with no account and no server.
+	Its only network use is this:</p>
+	<ul>
+		<li>When the welcome screen opens, it makes one small request to <code>tetches.com/api/health</code>
+		to see whether online play is available. That request carries no game data. Like any
+		web request, it shows our server your device's IP address and a description of the app's
+		browser engine, which our web server's log keeps for 14 days (see
+		<a href="#logs">Server logs</a>).</li>
+		<li>"Play online" and "Privacy" open tetches.com in your phone's browser. From then on,
+		the website sections below apply.</li>
+	</ul>
+	<p>The app asks for one permission, internet access, which it uses only for the
+	request above. The name you type and your settings stay on the phone. They are removed
+	when you clear the app's data or uninstall it. The app contains no analytics, advertising
+	or crash-reporting code.</p>
+
+	<h2>Playing on the website</h2>
+	<h3>What the game stores about a player</h3>
+	<p>When you play in the shared world or in an online battle, our server keeps a player record:</p>
+	<ul>
+		<li>a random player id;</li>
+		<li>the name you choose (optional, and visible to other players);</li>
+		<li>your kingdom and pieces, your colour and your game statistics (moves, captures, coins);</li>
+		<li>when you joined and were last active;</li>
+		<li>a scrambled (hashed) copy of a random secret that proves the player is you. The secret
+		itself stays in your browser.</li>
+	</ul>
+	<p>Names, kingdoms and moves are part of the game, so other players can see them, and so
+	can the game's public world feed. A short activity log of recent game events (for example
+	"Ann captured Bob's rook") is kept and shown in the game.</p>
+	<p><strong>Optional login.</strong> "Log in" lets you pick a kingdom name and passphrase so you can play
+	from another device. Your passphrase never leaves your browser: only a scrambled
+	(hashed) version of it is sent. We don't ask for an email address or a password.</p>
+	<p><strong>Battles</strong> are removed shortly after they end, usually within half an hour.
+	A battle can last two hours at most. We don't keep a battle history.</p>
+	<p><strong>Inactive kingdoms</strong> are put into storage after 24 hours without play, so you can come
+	back to them. Their records are kept until you ask us to remove them.</p>
+
+	<h3>Cookies and storage in your browser</h3>
+	<p>We use only what the game needs to work. There are no advertising or tracking cookies.</p>
+	<table>
+		<tr><th>Name</th><th>What it does</th><th>Lasts</th></tr>
+		<tr><td><code>tetches_player_id</code></td><td>Your player id, so you come back to your own kingdom</td><td>30 days</td></tr>
+		<tr><td><code>tetches_session</code></td><td>The secret that proves the player is you</td><td>1 year</td></tr>
+		<tr><td><code>tetches_auth_key</code></td><td>Only if you log in: your hashed kingdom key</td><td>1 year</td></tr>
+		<tr><td>Local storage</td><td>Your name, chosen edition, sound, camera and display settings, and battle preferences</td><td>Until you clear it</td></tr>
+		<tr><td>App cache</td><td>When the game is installed or played offline: copies of the game's own files, so it works without a connection</td><td>Until you clear it</td></tr>
+	</table>
+	<p>When the game runs inside a portal such as itch.io, these cookies are kept separately for
+	that site (partitioned). They are never shared with the portal.</p>
+
+	<h3>Other services your browser contacts</h3>
+	<p>To load the game, your browser fetches the 3D library and the network library from
+	<a href="https://www.jsdelivr.com/terms/privacy-policy-jsdelivr-net">jsDelivr</a>, and fonts from
+	<a href="https://policies.google.com/privacy">Google Fonts</a>. These services receive your IP
+	address and browser details when they send the files, under their own privacy policies. The
+	Android app has its own copies of these files and doesn't contact these services.</p>
+
+	<h3>Counting visitors</h3>
+	<p>To see whether new players get going, the server keeps daily counts: how many pages were
+	viewed, how many new visitors arrived, and how many went on to place a piece or join a battle.
+	These are numbers only. They contain no IP address, no player id and no browser details, and each
+	day's counts are deleted after 60 days.</p>
+
+	<h3>Error reports</h3>
+	<ul>
+		<li>When the game breaks in your browser, the page sends us a technical report: the error
+		message, where in our code it happened, the game version, the screen size and whether the
+		screen is a touch screen. These reports contain no player id, IP address or browser details,
+		and the reports are kept with our server logs.</li>
+		<li>Errors on our server are reported to <a href="https://sentry.io/privacy/">Sentry</a>, an
+		error-tracking service. They are set not to include personal data or cookies. A report can
+		still include a player id and technical details of the request, such as your IP address and
+		browser. Sentry keeps them for a limited time.</li>
+	</ul>
+
+	<h3 id="logs">Server logs</h3>
+	<p>Like most websites, our web server logs each request: the IP address, the time, the page
+	or file asked for, the referring page and the browser's description of itself. The game
+	server's own logs record player ids when players connect and disconnect. All of these logs
+	are rotated daily and deleted after 14 days. We use them to keep the game running, find faults
+	and stop abuse. IP addresses are also counted for a short while in memory, to limit
+	how fast any one address can send requests.</p>
+
+	<h2>Advertisers</h2>
+	<p>This section applies only if you buy an advertising spot on tetches.com.</p>
+	<ul>
+		<li>We keep the details you give us: your name, email address, Solana wallet address, the ad
+		itself (text, link and image), and the payment's transaction record.</li>
+		<li>We use these to show your ad, contact you about it and keep a record of payment.</li>
+		<li>Payments are made in SOL on the Solana blockchain. Wallet addresses and transactions there
+		are public by design, and we can't remove them.</li>
+		<li>Sign-ups that are never paid for are deleted after an hour.</li>
+		<li>The advertising pages load Google Fonts and a Solana library from unpkg.com. They also talk
+		to a Solana network service and to your wallet extension.</li>
+	</ul>
+	<p>Players are not tracked to show ads. Ads are counted only as anonymous totals of how many
+	times they were shown and clicked. No ads are shown in the Android app or inside games portals.</p>
+
+	<h2>Why we use this information</h2>
+	<p>We use it to run the game you asked to play, keep it fair and working, prevent abuse and
+	handle advertising you buy. Where data-protection law such as the UK or EU GDPR applies, our
+	legal bases are:</p>
+	<ul>
+		<li><strong>providing the service:</strong> the game itself and advertising you buy;</li>
+		<li><strong>our legitimate interests:</strong> security, fixing faults and the anonymous
+		visitor counts.</li>
+	</ul>
+	<p>We don't use your information for profiling or automated decisions about you, and we don't
+	sell it or share it for advertising.</p>
+
+	<h2>Where it is kept and who sees it</h2>
+	<ul>
+		<li>Game data lives on our own server in the European Union. Only the people who run
+		Tetches can get at it.</li>
+		<li>Sentry, which receives the server error reports described above, may process data
+		outside the EU under its own safeguards.</li>
+		<li>Other than that, we share information only if the law requires it.</li>
+	</ul>
+
+	<h2>Children</h2>
+	<p>Tetches is a general-audience strategy game and doesn't require any personal information to play.
+	We don't knowingly collect personal information from children. Player names are visible to
+	others, so younger players should use a name that doesn't identify them. If you believe a child
+	has given us personal information, contact us and we will remove it.</p>
+
+	<h2>Your choices and rights</h2>
+	<ul>
+		<li><strong>Forget this device:</strong> clear the site's cookies and storage in your browser, or
+		the app's data on your phone.</li>
+		<li><strong>Have your data removed:</strong> email <a href="mailto:support@tetches.com">support@tetches.com</a>
+		with your player or kingdom name. We will delete your player record and kingdom.</li>
+		<li><strong>Your legal rights:</strong> depending on where you live, you may have the right to
+		see, correct, delete or move your data, or to object to how we use it. You can also complain to
+		your local data-protection authority. We reply to requests within one month.</li>
+	</ul>
+
+	<h2>Changes</h2>
+	<p>If what we collect changes, we will update this page and the date at the top.</p>
+</main>
+</body>
+</html>

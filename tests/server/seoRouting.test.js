@@ -51,6 +51,17 @@ describe('SEO routing', () => {
 		expect(res.body).toEqual({ success: false, error: 'not_found' });
 	});
 
+	// Google Play links the Android app's listing here; it used to 301 home.
+	test('/privacy is a real page, in the sitemap', async () => {
+		const res = await request(app).get('/privacy').expect(200);
+		expect(res.headers['content-type']).toMatch(/html/);
+		expect(res.text).toMatch(/<h1>Privacy<\/h1>/);
+		expect(res.text).toContain('<link rel="canonical" href="https://tetches.com/privacy">');
+		expect(res.text).toMatch(/mailto:/);
+		const map = await request(app).get('/sitemap.xml').expect(200);
+		expect(map.text).toContain('<loc>https://tetches.com/privacy</loc>');
+	});
+
 	test('unknown page redirects to / and keeps the query string', async () => {
 		const res = await request(app).get('/some/old-link?battle=ABC123').expect(301);
 		expect(res.headers.location).toBe('/?battle=ABC123');

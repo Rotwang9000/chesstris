@@ -15,9 +15,19 @@
 import { seaTimeAt } from './battleRules.js';
 
 const FLASH_ID = 'tetches-sudden-death-flash';
-const FLASH_MS = 2600;
+const FLASH_MS = 3400;
+/**
+ * Over a painting card (11000, which on a portrait phone first shows
+ * nearly full-width over the board) and the activity log (11500), under
+ * the check banner (11900) and the dialogs (12000+). A playtest
+ * (2026-12-10) had a "Longship lost" painting land in the same instant
+ * and hide the whole announcement.
+ */
+const FLASH_Z = '11700';
 
 export const SUDDEN_DEATH_TITLE = '⚔ Sudden death — first capture wins';
+/** The rule, for the short banner on narrow screens. */
+export const SUDDEN_DEATH_SHORT = '⚔ First capture wins';
 export const SUDDEN_DEATH_LEVEL_TEXT = '⚖ Sudden death: the armies are level — the sea rises again';
 
 /** Is sudden death running at `now` (server clock)? */
@@ -47,12 +57,14 @@ export function seaDrawTime(sea, now) {
 /**
  * The HUD line while it runs, or '' (the sea's own line then). `compact`
  * (phones, landscape phones): the short form, so the clock never falls
- * off the end of a narrow banner.
+ * off the end of a narrow banner. It keeps the rule rather than the name:
+ * the red banner and the flash already say it is sudden death, and a
+ * phone player who missed the flash still needs to know what wins.
  */
 export function suddenDeathHudText(sea, now, { compact = false } = {}) {
 	if (!suddenDeathRunning(sea, now)) return '';
 	const left = clock(sea.suddenDeath.endsAt - now);
-	return compact ? `⚔ Sudden death · ${left}` : `${SUDDEN_DEATH_TITLE} · ${left}`;
+	return compact ? `${SUDDEN_DEATH_SHORT} · ${left}` : `${SUDDEN_DEATH_TITLE} · ${left}`;
 }
 
 /** Big, brief, centred: sudden death has begun. */
@@ -79,7 +91,7 @@ export function flashSuddenDeath(doc = (typeof document !== 'undefined' ? docume
 		fontSize: narrow ? '18px' : '26px',
 		fontWeight: '700',
 		textAlign: 'center',
-		zIndex: '9500',
+		zIndex: FLASH_Z,
 		pointerEvents: 'none',
 		boxShadow: '0 0 32px rgba(255, 60, 40, 0.45)',
 		transition: 'opacity 400ms ease',

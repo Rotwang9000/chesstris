@@ -59,6 +59,14 @@ export function onlineUrl() {
 	return `/?play=battle${isInstalledApp() ? '&app=1' : ''}`;
 }
 
+/**
+ * The privacy policy. The packaged app has no copy of its own: the link
+ * goes to the live site, which the phone opens in its browser.
+ */
+export function privacyUrl() {
+	return isPackagedApp() ? `${LIVE_SITE}/privacy` : '/privacy';
+}
+
 export function offlineUrl() {
 	return `/?offline=1${isInstalledApp() ? '&app=1' : ''}`;
 }
